@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>majja3d viewer</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+:root{--bg:#000;--card:#0a0a0acc;--line:#333;--fg:#ededed;--fg2:#a1a1a1;--fg3:#6b6b6b;--blue:#52a8ff;--red:#ff6166;--btn-bg:#ededed;--btn-fg:#0a0a0a;--hover:#1a1a1a;
+--sans:"Geist","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:"Geist Mono",ui-monospace,"Cascadia Mono",Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:var(--fg);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased;touch-action:none;overscroll-behavior:none}
+#stage{position:fixed;inset:0;display:flex}
+.pane{position:relative;flex:1;min-width:0;background:#000}
+.pane+.pane{border-left:1px solid var(--line)}
+canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.tag{position:absolute;left:12px;bottom:12px;font:12px var(--mono);color:var(--fg2);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:3px 8px;backdrop-filter:blur(8px);pointer-events:none}
+.bar{position:fixed;left:12px;right:12px;top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;z-index:5;pointer-events:none}
+.bar>*{pointer-events:auto}
+.grp{display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px;backdrop-filter:blur(10px)}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;padding:0 8px 0 6px;color:var(--fg);text-decoration:none;letter-spacing:-.02em}
+button,select{font:inherit;color:var(--fg);letter-spacing:inherit}
+.b{height:28px;padding:0 10px;border-radius:5px;border:0;background:transparent;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.b:hover{background:var(--hover)}
+.b[aria-pressed=true]{background:var(--btn-bg);color:var(--btn-fg);font-weight:500}
+select{height:28px;border-radius:5px;border:1px solid var(--line);background:#000;padding:0 8px;max-width:240px;outline:none}
+input[type=range]{width:90px;accent-color:#ededed;height:28px;margin:0}
+.sep{width:1px;height:18px;background:var(--line)}
+.sp{flex:1}
+#msg{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;z-index:4;text-align:center;color:var(--fg2)}
+#msg b{display:block;color:var(--fg);font-size:15px;margin-bottom:6px}
+#msg .bar2{width:240px;height:3px;background:#222;border-radius:2px;margin:12px auto 0;overflow:hidden}
+#msg .bar2 i{display:block;height:100%;width:0;background:#ededed;transition:width .2s}
+#help{position:fixed;left:50%;transform:translateX(-50%);bottom:12px;white-space:nowrap;z-index:5;color:var(--fg3);font-size:12px;pointer-events:none}
+#info{position:fixed;right:12px;bottom:12px;z-index:5;color:var(--fg3);font:12px var(--mono);pointer-events:none}
+[hidden]{display:none!important}
+@media (max-width:700px){#help{display:none}.bar{top:8px;left:8px;right:8px}.b{padding:0 8px}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="pane" id="p0"><canvas id="c0"></canvas><div class="tag" id="t0"></div></div>
+  <div class="pane" id="p1" hidden><canvas id="c1"></canvas><div class="tag" id="t1"></div></div>
+</div>
+<div class="bar">
+  <a class="grp brand" href="/" title="Back to majja3d"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4z"/><path d="M12 12l8.5-4.6M12 12L3.5 7.4M12 12v9.5"/></svg>majja3d</a>
+  <div class="grp"><select id="f0" aria-label="Model"></select><select id="f1" aria-label="Compare with" hidden></select></div>
+  <div class="grp">
+    <button class="b" id="cmp" aria-pressed="false" title="Show two models side by side">Compare</button>
+    <button class="b" id="spin" aria-pressed="false" title="Turntable (Space)">Spin</button>
+    <button class="b" id="flip" aria-pressed="false" title="Flip the up axis if the model loads upside down (F)">Flip up</button>
+    <button class="b" id="pts" aria-pressed="false" title="Show every splat as a dot">Points</button>
+  </div>
+  <div class="grp">
+    <span style="color:var(--fg2);padding-left:6px">Size</span><input type="range" id="size" min="0.3" max="2.5" step="0.05" value="1" aria-label="Splat size">
+    <div class="sep"></div>
+    <button class="b" id="bg" title="Background (B)">Black</button>
+  </div>
+  <div class="grp">
+    <button class="b" id="reset" title="Reset view (R)">Reset</button>
+    <button class="b" id="shot" title="Save a PNG">Screenshot</button>
+  </div>
+</div>
+<div id="msg"><div><b id="mt">Loading</b><span id="ms"></span><div class="bar2"><i id="mb"></i></div></div></div>
+<div id="help">Drag to orbit · right-drag or two fingers to pan · scroll or pinch to zoom</div>
+<div id="info"></div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const params = new URLSearchParams(location.search);
+const JOB = params.get("job") || "";
+let FILES = [];
+
+/* ---------------- small matrix helpers (column-major, OpenGL style) ---------------- */
+const M4 = {
+  ident: () => new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
+  mul(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k*4+r] * b[c*4+k]; o[c*4+r] = s; } return o; },
+  persp(fovy, asp, n, f) { const t = 1 / Math.tan(fovy / 2); return new Float32Array([t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0]); },
+  trans(x, y, z) { const m = M4.ident(); m[12] = x; m[13] = y; m[14] = z; return m; },
+  scale(s) { const m = M4.ident(); m[0] = m[5] = m[10] = s; return m; },
+  rotY(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]); },
+  rotX180() { return new Float32Array([1,0,0,0, 0,-1,0,0, 0,0,-1,0, 0,0,0,1]); },
+  lookAt(e, t, u) {
+    let zx = e[0]-t[0], zy = e[1]-t[1], zz = e[2]-t[2], zl = Math.hypot(zx, zy, zz); zx /= zl; zy /= zl; zz /= zl;
+    let xx = u[1]*zz - u[2]*zy, xy = u[2]*zx - u[0]*zz, xz = u[0]*zy - u[1]*zx, xl = Math.hypot(xx, xy, xz); xx /= xl; xy /= xl; xz /= xl;
+    const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+    return new Float32Array([xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0, -(xx*e[0]+xy*e[1]+xz*e[2]), -(yx*e[0]+yy*e[1]+yz*e[2]), -(zx*e[0]+zy*e[1]+zz*e[2]), 1]);
+  },
+};
+
+/* ---------------- PLY parsing (binary little endian, any property order) ---------------- */
+const TSIZE = { char: 1, int8: 1, uchar: 1, uint8: 1, short: 2, int16: 2, ushort: 2, uint16: 2, int: 4, int32: 4, uint: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8 };
+function parsePly(buf) {
+  const u8 = new Uint8Array(buf);
+  const head = new TextDecoder("latin1").decode(u8.subarray(0, Math.min(u8.length, 1 << 16)));
+  const he = head.indexOf("end_header"); if (he < 0) throw new Error("Not a PLY file");
+  let off = he + 10; if (u8[off] === 13) off++; if (u8[off] === 10) off++;
+  const lines = head.slice(0, he).split(/\r?\n/);
+  if (!/binary_little_endian/.test(head.slice(0, he))) throw new Error("Only binary little-endian PLY files are supported");
+  let n = 0, inV = false; const props = [];
+  for (const L of lines) { const w = L.trim().split(/\s+/); if (w[0] === "element") { inV = w[1] === "vertex"; if (inV) n = +w[2]; else if (n) break; } else if (w[0] === "property" && inV) { if (w[1] === "list") throw new Error("Unsupported PLY"); props.push({ type: w[1], name: w[2] }); } }
+  let stride = 0; for (const p of props) { p.off = stride; p.sz = TSIZE[p.type]; if (!p.sz) throw new Error("Unknown type " + p.type); stride += p.sz; }
+  if (off + n * stride > u8.length) throw new Error("File is truncated");
+  const dv = new DataView(buf, off); const by = {}; for (const p of props) by[p.name] = p;
+  const get = nm => { const p = by[nm]; if (!p) return null; const o = p.off; switch (p.type) { case "float": case "float32": return i => dv.getFloat32(i * stride + o, true); case "double": case "float64": return i => dv.getFloat64(i * stride + o, true); case "uchar": case "uint8": return i => dv.getUint8(i * stride + o); case "char": case "int8": return i => dv.getInt8(i * stride + o); case "short": case "int16": return i => dv.getInt16(i * stride + o, true); case "ushort": case "uint16": return i => dv.getUint16(i * stride + o, true); case "int": case "int32": return i => dv.getInt32(i * stride + o, true); default: return i => dv.getUint32(i * stride + o, true); } };
+  const gx = get("x"), gy = get("y"), gz = get("z"); if (!gx || !gy || !gz) throw new Error("PLY has no x/y/z");
+  const gs = [get("scale_0"), get("scale_1"), get("scale_2")], gq = [get("rot_0"), get("rot_1"), get("rot_2"), get("rot_3")], go = get("opacity");
+  const gd = [get("f_dc_0"), get("f_dc_1"), get("f_dc_2")], gc = [get("red"), get("green"), get("blue")];
+  const splat = !!(gs[0] && gq[0]);
+  const TEXW = 1024 * 3, rows = Math.ceil(n / 1024), tex = new Uint32Array(TEXW * rows * 4), tf = new Float32Array(tex.buffer);
+  const pos = new Float32Array(n * 3); let keep = 0; const C0 = 0.28209479177387814;
+  for (let i = 0; i < n; i++) {
+    const x = gx(i), y = gy(i), z = gz(i); if (!(isFinite(x) && isFinite(y) && isFinite(z))) continue;
+    let s0 = 0.01, s1 = 0.01, s2 = 0.01, w = 1, qx = 0, qy = 0, qz = 0;
+    if (splat) { s0 = Math.exp(gs[0](i)); s1 = Math.exp(gs[1](i)); s2 = Math.exp(gs[2](i)); w = gq[0](i); qx = gq[1](i); qy = gq[2](i); qz = gq[3](i); const l = Math.hypot(w, qx, qy, qz) || 1; w /= l; qx /= l; qy /= l; qz /= l; if (!(isFinite(s0 + s1 + s2))) continue; }
+    const r00 = 1 - 2*(qy*qy + qz*qz), r01 = 2*(qx*qy - w*qz), r02 = 2*(qx*qz + w*qy), r10 = 2*(qx*qy + w*qz), r11 = 1 - 2*(qx*qx + qz*qz), r12 = 2*(qy*qz - w*qx), r20 = 2*(qx*qz - w*qy), r21 = 2*(qy*qz + w*qx), r22 = 1 - 2*(qx*qx + qy*qy);
+    const a0 = s0*s0, a1 = s1*s1, a2 = s2*s2;
+    const c00 = r00*r00*a0 + r01*r01*a1 + r02*r02*a2, c01 = r00*r10*a0 + r01*r11*a1 + r02*r12*a2, c02 = r00*r20*a0 + r01*r21*a1 + r02*r22*a2;
+    const c11 = r10*r10*a0 + r11*r11*a1 + r12*r12*a2, c12 = r10*r20*a0 + r11*r21*a1 + r12*r22*a2, c22 = r20*r20*a0 + r21*r21*a1 + r22*r22*a2;
+    let R, G, B, A = 1;
+    if (gd[0]) { R = 0.5 + C0*gd[0](i); G = 0.5 + C0*gd[1](i); B = 0.5 + C0*gd[2](i); } else if (gc[0]) { R = gc[0](i)/255; G = gc[1](i)/255; B = gc[2](i)/255; } else { R = G = B = 0.8; }
+    if (go) A = 1 / (1 + Math.exp(-go(i)));
+    const cl = v => Math.max(0, Math.min(255, Math.round(v * 255)));
+    const base = ((keep >> 10) * TEXW + (keep & 1023) * 3) * 4;
+    tf[base] = x; tf[base+1] = y; tf[base+2] = z; tf[base+3] = c00; tf[base+4] = c01; tf[base+5] = c02; tf[base+6] = c11; tf[base+7] = c12; tf[base+8] = c22;
+    tex[base+9] = (cl(R) | (cl(G) << 8) | (cl(B) << 16) | (cl(A) << 24)) >>> 0;
+    pos[keep*3] = x; pos[keep*3+1] = y; pos[keep*3+2] = z; keep++;
+  }
+  // robust framing: median centre, 90th percentile distance
+  const sub = Math.max(1, Math.floor(keep / 20000)), xs = [], ys = [], zs = [];
+  for (let i = 0; i < keep; i += sub) { xs.push(pos[i*3]); ys.push(pos[i*3+1]); zs.push(pos[i*3+2]); }
+  const med = a => { a.sort((p, q) => p - q); return a[a.length >> 1] || 0; };
+  const c = [med(xs), med(ys), med(zs)]; const ds = []; for (let i = 0; i < keep; i += sub) ds.push(Math.hypot(pos[i*3]-c[0], pos[i*3+1]-c[1], pos[i*3+2]-c[2]));
+  ds.sort((p, q) => p - q); const radius = Math.max(1e-6, (ds[Math.floor(ds.length * 0.9)] || 1) * 1.4);
+  return { n: keep, tex, rows, pos: pos.slice(0, keep * 3), center: c, radius, hasSH: !!gd[0], splat };
+}
+
+/* ---------------- sorter (worker): back-to-front counting sort on view depth ---------------- */
+const SORT_SRC = `let pos=null,n=0;
+onmessage=e=>{const d=e.data;if(d.pos){pos=new Float32Array(d.pos);n=pos.length/3;return}
+ const m=d.m;const dep=new Float32Array(n);let mn=Infinity,mx=-Infinity;
+ for(let i=0;i<n;i++){const z=m[0]*pos[i*3]+m[1]*pos[i*3+1]+m[2]*pos[i*3+2]+m[3];dep[i]=z;if(z<mn)mn=z;if(z>mx)mx=z}
+ const K=65536,cnt=new Uint32Array(K+1),sc=(K-1)/((mx-mn)||1);
+ for(let i=0;i<n;i++){const k=((dep[i]-mn)*sc)|0;cnt[k+1]++}
+ for(let k=0;k<K;k++)cnt[k+1]+=cnt[k];
+ const out=new Uint32Array(n);for(let i=0;i<n;i++){const k=((dep[i]-mn)*sc)|0;out[cnt[k]++]=i}
+ postMessage({idx:out},[out.buffer])}`;
+
+/* ---------------- WebGL2 splat renderer ---------------- */
+const VS = `#version 300 es
+precision highp float; precision highp int; precision highp usampler2D;
+uniform usampler2D u_tex; uniform mat4 u_mv; uniform mat4 u_proj; uniform vec2 u_vp; uniform vec2 u_focal; uniform float u_size; uniform float u_points;
+in vec2 a_pos; in uint a_idx; out vec4 v_col; out vec2 v_p;
+void main(){
+  int col=int(a_idx&1023u)*3, row=int(a_idx>>10);
+  uvec4 t0=texelFetch(u_tex,ivec2(col,row),0), t1=texelFetch(u_tex,ivec2(col+1,row),0), t2=texelFetch(u_tex,ivec2(col+2,row),0);
+  vec4 cam=u_mv*vec4(uintBitsToFloat(t0.xyz),1.0);
+  if(cam.z>-0.01){gl_Position=vec4(0.,0.,2.,1.);return;}
+  vec4 clip=u_proj*cam; float lim=1.3*clip.w;
+  if(abs(clip.x)>lim||abs(clip.y)>lim||clip.z>clip.w){gl_Position=vec4(0.,0.,2.,1.);return;}
+  mat3 S=mat3(uintBitsToFloat(t0.w),uintBitsToFloat(t1.x),uintBitsToFloat(t1.y), uintBitsToFloat(t1.x),uintBitsToFloat(t1.z),uintBitsToFloat(t1.w), uintBitsToFloat(t1.y),uintBitsToFloat(t1.w),uintBitsToFloat(t2.x));
+  float t=-cam.z;
+  mat3 W=mat3(u_mv);
+  // rows of J (pixel coords wrt camera xyz): u=fx*x/t, v=fy*y/t
+  vec3 j0=vec3(u_focal.x/t,0.,u_focal.x*cam.x/(t*t)), j1=vec3(0.,u_focal.y/t,u_focal.y*cam.y/(t*t));
+  mat3 Wt=transpose(W);
+  vec3 a0=j0*W, a1=j1*W;            // rows of J*W  (row-vector times matrix)
+  vec3 b0=S*a0, b1=S*a1;
+  float c00=dot(a0,b0)+0.3, c01=dot(a0,b1), c11=dot(a1,b1)+0.3;
+  float mid=0.5*(c00+c11), rad=length(vec2(0.5*(c00-c11),c01));
+  float l1=mid+rad, l2=max(mid-rad,0.01);
+  vec2 dir=normalize(abs(c01)<1e-9&&c00>=c11?vec2(1.,0.):(abs(c01)<1e-9?vec2(0.,1.):vec2(c01,l1-c00)));
+  float k=u_size;
+  vec2 ax1=min(sqrt(l1)*k,1024.)*dir, ax2=min(sqrt(l2)*k,1024.)*vec2(-dir.y,dir.x);
+  if(u_points>0.5){ax1=vec2(2.5,0.);ax2=vec2(0.,2.5);}
+  uint cc=t2.y; v_col=vec4(float(cc&255u),float((cc>>8)&255u),float((cc>>16)&255u),float((cc>>24)&255u))/255.;
+  v_p=a_pos;
+  vec2 ndc=clip.xy/clip.w; vec2 off=(a_pos.x*ax1+a_pos.y*ax2)*2./u_vp;
+  gl_Position=vec4(ndc+off,clip.z/clip.w,1.);
+}`;
+const FS = `#version 300 es
+precision highp float; uniform float u_points; in vec4 v_col; in vec2 v_p; out vec4 o;
+void main(){ float d=dot(v_p,v_p); if(d>9.) discard; float a=(u_points>0.5?1.0:exp(-0.5*d))*v_col.a; if(a<0.004) discard; o=vec4(v_col.rgb,a); }`;
+
+class Splats {
+  constructor(canvas) {
+    this.cv = canvas; this.gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+    if (!this.gl) throw new Error("WebGL 2 is not available in this browser");
+    const gl = this.gl;
+    const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+    const p = this.prog = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    this.u = {}; for (const n of ["u_tex", "u_mv", "u_proj", "u_vp", "u_focal", "u_size", "u_points"]) this.u[n] = gl.getUniformLocation(p, n);
+    this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao);
+    const qb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, qb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-3,-3, 3,-3, -3,3, 3,3]), gl.STATIC_DRAW);
+    const la = gl.getAttribLocation(p, "a_pos"); gl.enableVertexAttribArray(la); gl.vertexAttribPointer(la, 2, gl.FLOAT, false, 0, 0);
+    this.ib = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.ib);
+    const li = gl.getAttribLocation(p, "a_idx"); gl.enableVertexAttribArray(li); gl.vertexAttribIPointer(li, 1, gl.UNSIGNED_INT, 0, 0); gl.vertexAttribDivisor(li, 1);
+    this.tex = gl.createTexture(); this.data = null; this.worker = null; this.sorting = false; this.lastZ = null; this.count = 0;
+  }
+  load(d) {
+    const gl = this.gl; this.data = d; this.count = d.n;
+    gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, 1024 * 3, d.rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, d.tex);
+    if (this.worker) this.worker.terminate();
+    this.worker = new Worker(URL.createObjectURL(new Blob([SORT_SRC], { type: "text/javascript" })));
+    const pc = d.pos.slice(); this.worker.postMessage({ pos: pc.buffer }, [pc.buffer]);
+    this.worker.onmessage = e => { this.sorting = false; const idx = e.data.idx; gl.bindBuffer(gl.ARRAY_BUFFER, this.ib); gl.bufferData(gl.ARRAY_BUFFER, idx, gl.DYNAMIC_DRAW); this.ready = true; this.dirty = true; };
+    this.ready = false; this.lastZ = null; this.dirty = true; this.sorting = false;
+  }
+  draw(mv, proj, W, H, focal, size, points, bg) {
+    const gl = this.gl; if (!this.data) return;
+    const z = [mv[2], mv[6], mv[10], mv[14]];
+    if (!this.sorting && (!this.lastZ || Math.abs(z[0]-this.lastZ[0]) + Math.abs(z[1]-this.lastZ[1]) + Math.abs(z[2]-this.lastZ[2]) > 2e-3 * Math.hypot(...mv.slice(0,3)) || Math.abs(z[3]-this.lastZ[3]) > 0.01)) {
+      this.sorting = true; this.lastZ = z; this.worker.postMessage({ m: new Float32Array(z) });
+    }
+    gl.viewport(0, 0, W, H); gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    if (!this.ready) return;
+    gl.useProgram(this.prog); gl.bindVertexArray(this.vao);
+    gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.DEPTH_TEST);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.uniform1i(this.u.u_tex, 0);
+    gl.uniformMatrix4fv(this.u.u_mv, false, mv); gl.uniformMatrix4fv(this.u.u_proj, false, proj);
+    gl.uniform2f(this.u.u_vp, W, H); gl.uniform2f(this.u.u_focal, focal, focal); gl.uniform1f(this.u.u_size, size); gl.uniform1f(this.u.u_points, points ? 1 : 0);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
+  }
+}
+
+/* ---------------- app ---------------- */
+const BGS = [["Black", [0, 0, 0]], ["Gray", [0.16, 0.16, 0.17]], ["White", [1, 1, 1]]];
+const S = { yaw: 0.6, pitch: 0.25, dist: 2.6, panX: 0, panY: 0, spin: false, spinA: 0, flip: false, size: 1, points: false, bg: 0, cmp: false };
+let R0 = null, R1 = null, D0 = null, D1 = null, need = true;
+const FOV = 50 * Math.PI / 180;
+
+function msg(t, s, p) { $("#msg").hidden = !t; $("#mt").textContent = t || ""; $("#ms").textContent = s || ""; $("#mb").style.width = (p == null ? 0 : p) + "%"; $("#mb").parentElement.hidden = p == null; }
+async function fetchPly(file, label) {
+  const r = await fetch(`/ply/${encodeURIComponent(JOB)}/${encodeURIComponent(file)}`); if (!r.ok) throw new Error(r.status === 401 ? "PIN required: open majja3d first" : `Could not load ${file} (HTTP ${r.status})`);
+  const total = +r.headers.get("Content-Length") || 0, rd = r.body.getReader(), chunks = []; let got = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); got += value.length; if (total) msg("Loading " + label, (got / 1e6).toFixed(1) + " of " + (total / 1e6).toFixed(1) + " MB", got * 100 / total); }
+  const all = new Uint8Array(got); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  msg("Preparing " + label, "building splat texture", null); await new Promise(r => setTimeout(r, 30));
+  return parsePly(all.buffer);
+}
+function resetView(d) { S.yaw = 0.6; S.pitch = 0.25; S.dist = 2.6; S.panX = S.panY = 0; S.spinA = 0; need = true; }
+async function loadInto(which, file) {
+  const R = which === 0 ? R0 : R1;
+  const label = file.replace(/\.ply$/, ""); const d = await fetchPly(file, label); R.load(d);
+  if (which === 0) { D0 = d; $("#t0").textContent = label + " · " + d.n.toLocaleString() + " splats"; resetView(); } else { D1 = d; $("#t1").textContent = label + " · " + d.n.toLocaleString() + " splats"; }
+  msg(); need = true; updInfo();
+}
+function updInfo() { $("#info").textContent = D0 ? (D0.hasSH ? "base colour only (no view-dependent shading)" : "") : ""; }
+
+function modelView(D, aspect) {
+  const eye = [S.dist * Math.cos(S.pitch) * Math.sin(S.yaw), S.dist * Math.sin(S.pitch), S.dist * Math.cos(S.pitch) * Math.cos(S.yaw)];
+  let m = M4.mul(M4.scale(1 / D.radius), M4.trans(-D.center[0], -D.center[1], -D.center[2]));
+  if (S.flip) m = M4.mul(M4.rotX180(), m);
+  m = M4.mul(M4.rotY(S.spinA), m);
+  const v = M4.mul(M4.trans(S.panX, S.panY, 0), M4.lookAt(eye, [0, 0, 0], [0, 1, 0]));
+  return M4.mul(v, m);
+}
+function loop() { requestAnimationFrame(loop); render(); }
+function render() {
+  if (S.spin) { S.spinA += 0.006; need = true; }
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  for (const [R, D, cv, pane] of [[R0, D0, $("#c0"), $("#p0")], [R1, D1, $("#c1"), $("#p1")]]) {
+    if (!R || !D || pane.hidden) continue;
+    const w = Math.max(2, Math.round(pane.clientWidth * dpr)), h = Math.max(2, Math.round(pane.clientHeight * dpr));
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; need = true; }
+  }
+  if (!need && !(R0 && R0.dirty) && !(R1 && R1.dirty)) return;
+  need = false;
+  for (const [R, D, cv, pane] of [[R0, D0, $("#c0"), $("#p0")], [R1, D1, $("#c1"), $("#p1")]]) {
+    if (!R || !D || pane.hidden) continue; R.dirty = false;
+    const W = cv.width, H = cv.height, mv = modelView(D, W / H), proj = M4.persp(FOV, W / H, 0.02, 200);
+    R.draw(mv, proj, W, H, 0.5 * H / Math.tan(FOV / 2), S.size, S.points, BGS[S.bg][1]);
+  }
+}
+/* ---- input: mouse + touch ---- */
+const ptrs = new Map(); let lastMid = null, lastDist = 0;
+const stage = $("#stage");
+stage.addEventListener("contextmenu", e => e.preventDefault());
+stage.addEventListener("pointerdown", e => { stage.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, b: e.button, shift: e.shiftKey }); lastMid = null; });
+stage.addEventListener("pointerup", e => { ptrs.delete(e.pointerId); lastMid = null; });
+stage.addEventListener("pointercancel", e => { ptrs.delete(e.pointerId); lastMid = null; });
+stage.addEventListener("pointermove", e => {
+  const p = ptrs.get(e.pointerId); if (!p) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+  if (ptrs.size === 1) {
+    if (p.b === 2 || p.shift || p.b === 1) { S.panX += dx * 0.0025 * S.dist; S.panY -= dy * 0.0025 * S.dist; }
+    else { S.yaw -= dx * 0.006; S.pitch = Math.max(-1.5, Math.min(1.5, S.pitch + dy * 0.006)); }
+    need = true;
+  } else if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()], mid = [(a.x + b.x) / 2, (a.y + b.y) / 2], dist = Math.hypot(a.x - b.x, a.y - b.y);
+    if (lastMid) { S.panX += (mid[0] - lastMid[0]) * 0.0025 * S.dist; S.panY -= (mid[1] - lastMid[1]) * 0.0025 * S.dist; if (lastDist > 0) S.dist = Math.max(0.3, Math.min(30, S.dist * lastDist / dist)); need = true; }
+    lastMid = mid; lastDist = dist;
+  }
+});
+stage.addEventListener("wheel", e => { e.preventDefault(); S.dist = Math.max(0.3, Math.min(30, S.dist * Math.exp(e.deltaY * 0.001))); need = true; }, { passive: false });
+
+/* ---- ui ---- */
+const press = (id, v) => $(id).setAttribute("aria-pressed", String(!!v));
+$("#spin").onclick = () => { S.spin = !S.spin; press("#spin", S.spin); };
+$("#flip").onclick = () => { S.flip = !S.flip; press("#flip", S.flip); need = true; };
+$("#pts").onclick = () => { S.points = !S.points; press("#pts", S.points); need = true; };
+$("#size").oninput = e => { S.size = +e.target.value; need = true; };
+$("#bg").onclick = () => { S.bg = (S.bg + 1) % BGS.length; $("#bg").textContent = BGS[S.bg][0]; document.body.style.background = "#000"; need = true; };
+$("#reset").onclick = () => { resetView(); };
+$("#shot").onclick = () => { need = true; render(); $("#c0").toBlob(b => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `majja3d-${JOB}.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }, "image/png"); };
+$("#f0").onchange = async e => { try { await loadInto(0, e.target.value); } catch (er) { msg("Could not load the model", er.message); } };
+$("#f1").onchange = async e => { try { await loadInto(1, e.target.value); } catch (er) { msg("Could not load the model", er.message); } };
+$("#cmp").onclick = async () => {
+  S.cmp = !S.cmp; press("#cmp", S.cmp); $("#p1").hidden = !S.cmp; $("#f1").hidden = !S.cmp;
+  if (S.cmp) { if (!R1) R1 = new Splats($("#c1")); const other = FILES.find(f => f !== $("#f0").value) || FILES[0]; $("#f1").value = other; try { await loadInto(1, other); } catch (er) { msg("Could not load the model", er.message); } }
+  need = true;
+};
+addEventListener("keydown", e => { if (e.target.tagName === "SELECT") return; const k = e.key.toLowerCase(); if (k === "r") resetView(); else if (k === " ") { e.preventDefault(); $("#spin").click(); } else if (k === "f") $("#flip").click(); else if (k === "b") $("#bg").click(); });
+addEventListener("resize", () => { need = true; });
+
+(async function init() {
+  if (!JOB) { msg("No model selected", "Open a finished job from the Jobs tab and press View 3D."); return; }
+  document.title = JOB + " · majja3d";
+  try { R0 = new Splats($("#c0")); } catch (e) { msg("This browser cannot show 3D", e.message); return; }
+  let st; try { st = await (await fetch("/api/state")).json(); } catch (e) { msg("Cannot reach the majja3d server", String(e)); return; }
+  const job = (st.jobs || []).find(j => j.slug === JOB);
+  const cl = (st.cloud || []).find(c => c.name + "_" + (c.provider || "kaggle") === JOB);   // cloud runs live in results/<name>_<provider>
+  FILES = job ? job.plys : (cl ? (cl.plys || []) : []);
+  if (!FILES.length) { msg("No PLY files yet", `Job "${JOB}" has no results folder with .ply files.`); return; }
+  const rank = f => /alpha_clean/.test(f) ? 0 : /alpha/.test(f) ? 1 : 2; FILES.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  for (const sel of [$("#f0"), $("#f1")]) sel.replaceChildren(...FILES.map(f => { const o = document.createElement("option"); o.value = f; o.textContent = f.replace(/^.*?_(alpha_clean|alpha|rgb)\.ply$/, "$1").replace(/\.ply$/, ""); o.title = f; return o; }));
+  if (/_(kaggle|modal)$/.test(JOB)) { S.flip = true; press("#flip", true); }   // gsplat (cloud) PLYs keep COLMAP's y-down axes; Brush PLYs are already y-up
+  const want = params.get("file"); $("#f0").value = FILES.includes(want) ? want : FILES[0];
+  requestAnimationFrame(loop);
+  try { await loadInto(0, $("#f0").value); } catch (e) { msg("Could not load the model", e.message); }
+  if (params.get("compare") === "1") $("#cmp").click();
+})();
+window.__majja = { S, get R0() { return R0; }, get D0() { return D0; } };
+</script>
+</body>
+</html>

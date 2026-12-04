@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>majja3d</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#000; --card:#0a0a0a; --card2:#111; --line:#262626; --line2:#333; --fg:#ededed; --fg2:#a1a1a1; --fg3:#6b6b6b;
+  --blue:#52a8ff; --green:#46d684; --red:#ff6166; --amber:#f5a524; --btn-bg:#ededed; --btn-fg:#0a0a0a; --hover:#161616; --shadow:0 8px 30px rgba(0,0,0,.6);
+  --sans:"Geist","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; --mono:"Geist Mono",ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;
+}
+[data-theme=light]{
+  --bg:#fafafa; --card:#fff; --card2:#f5f5f5; --line:#eaeaea; --line2:#d4d4d4; --fg:#0a0a0a; --fg2:#666; --fg3:#8f8f8f;
+  --blue:#0070f3; --green:#17a34a; --red:#e5484d; --amber:#b25e09; --btn-bg:#0a0a0a; --btn-fg:#fff; --hover:#f2f2f2; --shadow:0 8px 30px rgba(0,0,0,.12);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);letter-spacing:-.006em;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
+code,pre,.mono{font-family:var(--mono)}
+a{color:var(--blue)}
+header{position:sticky;top:0;z-index:20;height:56px;display:flex;align-items:center;gap:24px;padding:0 24px;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px;letter-spacing:-.02em}
+.brand svg{display:block}
+nav{display:flex;gap:4px}
+nav button{background:none;border:0;border-radius:6px;padding:6px 12px;color:var(--fg2);cursor:pointer}
+nav button:hover{color:var(--fg);background:var(--hover)}
+nav button[aria-current=page]{color:var(--fg)}
+.sp{flex:1}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--fg2);border:1px solid var(--line);border-radius:999px;padding:2px 10px;height:24px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--fg3);display:inline-block}
+.dot.ok{background:var(--green)} .dot.bad{background:var(--red)} .dot.run{background:var(--blue);animation:pulse 1.4s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.icon-btn{background:none;border:1px solid var(--line);border-radius:6px;width:32px;height:32px;display:grid;place-items:center;cursor:pointer;color:var(--fg2)}
+.icon-btn:hover{color:var(--fg);background:var(--hover)}
+.wrap{max-width:1180px;margin:0 auto;padding:32px 24px 96px}
+h1{font-size:32px;letter-spacing:-.04em;margin:0 0 6px;font-weight:600}
+.lead{color:var(--fg2);margin:0 0 28px;max-width:640px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:24px;align-items:start}
+.stack{display:grid;gap:16px}
+.aside{position:sticky;top:80px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px}
+.card>.hd{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.card>.hd h2{margin:0;font-size:14px;font-weight:600;letter-spacing:-.01em}
+.card>.hd p{margin:0;color:var(--fg2);font-size:13px}
+.card>.bd{padding:16px}
+.btn{height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--line2);background:transparent;cursor:pointer;display:inline-flex;align-items:center;gap:8px;font-weight:500;font-size:13px;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--btn-bg);color:var(--btn-fg);border-color:var(--btn-bg)}
+.btn.primary:hover{opacity:.88}
+.btn.big{height:40px;font-size:14px;width:100%;justify-content:center}
+.btn.danger{color:var(--red)}
+.btn[disabled]{opacity:.4;cursor:not-allowed}
+.btn.sm{height:26px;padding:0 8px;font-size:12px}
+/* dropzone */
+.drop{border:1px dashed var(--line2);border-radius:8px;padding:36px 24px;text-align:center;background:var(--card);transition:.15s}
+.drop.over{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 8%,var(--card))}
+.drop h3{margin:12px 0 4px;font-size:16px;font-weight:600;letter-spacing:-.02em}
+.drop p{margin:0 0 16px;color:var(--fg2);font-size:13px}
+.drop .or{display:flex;gap:8px;max-width:520px;margin:18px auto 0}
+.vids{display:grid;margin-top:12px}
+.vid{display:grid;grid-template-columns:20px minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);margin-top:6px}
+.vid .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--mono);font-size:12.5px}
+.vid .meta{color:var(--fg2);font-size:12px}
+.bar{height:3px;border-radius:2px;background:var(--line);overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--fg);width:0;transition:width .3s}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chip{border:1px solid var(--line2);background:transparent;border-radius:999px;padding:3px 10px;font-size:12px;cursor:pointer;color:var(--fg2)}
+.chip:hover{color:var(--fg);background:var(--hover)}
+.lbl{font-size:12px;color:var(--fg3);margin-top:14px}
+/* stage track */
+.track{display:flex;align-items:flex-start;overflow-x:auto;padding:4px 0 2px}
+.stg{flex:1 0 74px;text-align:center;cursor:pointer;position:relative;padding:0 2px;background:none;border:0;color:inherit}
+.stg::before{content:"";position:absolute;top:11px;left:-50%;width:100%;height:1px;background:var(--line2)}
+.stg:first-child::before{display:none}
+.stg .c{width:23px;height:23px;margin:0 auto;border-radius:50%;border:1px solid var(--line2);background:var(--card);display:grid;place-items:center;font-size:11px;color:var(--fg2);position:relative;z-index:1;font-family:var(--mono)}
+.stg .t{font-size:11.5px;color:var(--fg2);margin-top:6px;line-height:1.25}
+.stg:hover .c{border-color:var(--fg2)}
+.stg.done .c{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.stg.done::before,.stg.active::before{background:var(--fg)}
+.stg.active .c{border-color:var(--blue);color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 22%,transparent)}
+.stg.active .t{color:var(--fg)}
+.stg.off{opacity:.38}
+.stg.stop .c{border-color:var(--amber);color:var(--amber)}
+.stg.stop .t::after{content:" · stop";color:var(--amber)}
+.cap{color:var(--fg2);font-size:12.5px;margin-top:12px}
+/* rows */
+.sec>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:14px 16px}
+.sec>summary::-webkit-details-marker{display:none}
+.sec>summary h2{margin:0;font-size:14px;font-weight:600}
+.sec>summary p{margin:0;color:var(--fg2);font-size:13px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec>summary .chev{transition:.15s;color:var(--fg3)}
+.sec[open]>summary .chev{transform:rotate(90deg)}
+.sec[open]>summary{border-bottom:1px solid var(--line)}
+.mod{font-size:11px;color:var(--blue);border:1px solid color-mix(in srgb,var(--blue) 40%,transparent);border-radius:999px;padding:0 7px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,250px);gap:16px;align-items:center;padding:12px 16px;border-top:1px solid var(--line)}
+.sec .row:first-of-type{border-top:0}
+.rl{display:flex;align-items:center;gap:8px;min-width:0}
+.rl b{font-weight:500}
+.rl code{font-size:11.5px;color:var(--fg3)}
+.rl .rst{display:none;background:none;border:0;color:var(--blue);cursor:pointer;font-size:12px;padding:0}
+.row.chg .rl .rst{display:inline}
+.row.chg .rl b::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--blue);margin-right:8px;vertical-align:middle}
+.info{width:16px;height:16px;border-radius:50%;border:1px solid var(--line2);color:var(--fg3);display:inline-grid;place-items:center;font-size:10.5px;cursor:help;background:none;padding:0;flex:none;font-family:var(--sans)}
+.info:hover,.info:focus-visible{color:var(--fg);border-color:var(--fg2);outline:none}
+.badge{font-size:10.5px;color:var(--amber);border:1px solid color-mix(in srgb,var(--amber) 45%,transparent);border-radius:999px;padding:0 6px;white-space:nowrap}
+input[type=text],input[type=number],select{width:100%;height:32px;border-radius:6px;border:1px solid var(--line2);background:var(--bg);padding:0 10px;outline:none}
+input:focus,select:focus{border-color:var(--fg2);box-shadow:0 0 0 3px color-mix(in srgb,var(--fg) 10%,transparent)}
+input::placeholder{color:var(--fg3)}
+select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23888' stroke-width='1.5'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;padding-right:28px}
+.seg{display:flex;border:1px solid var(--line2);border-radius:6px;overflow:hidden;height:32px}
+.seg button{flex:1;background:none;border:0;border-left:1px solid var(--line2);cursor:pointer;color:var(--fg2);font-size:13px;padding:0 8px}
+.seg button:first-child{border-left:0}
+.seg button:hover{background:var(--hover);color:var(--fg)}
+.seg button[aria-pressed=true]{background:var(--fg);color:var(--bg);font-weight:500}
+.sw{width:36px;height:20px;border-radius:999px;border:1px solid var(--line2);background:var(--bg);position:relative;cursor:pointer;padding:0;justify-self:end}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--fg3);transition:.15s}
+.sw[aria-checked=true]{background:var(--fg);border-color:var(--fg)}
+.sw[aria-checked=true]::after{left:18px;background:var(--bg)}
+.rng{display:flex;align-items:center;gap:10px}
+.rng input[type=range]{flex:1;accent-color:var(--fg)}
+.rng input[type=number]{width:72px}
+/* aside */
+dl.sum{margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13px}
+dl.sum dt{color:var(--fg2)} dl.sum dd{margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+pre.cmd{margin:0;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px;font-size:11.5px;line-height:1.55;white-space:pre-wrap;word-break:break-all;color:var(--fg2);max-height:200px;overflow:auto}
+.err{color:var(--red);font-size:12.5px;margin-top:10px}
+.note{color:var(--fg2);font-size:12px;margin-top:10px}
+/* live */
+.live .top{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.status{font-weight:600}
+pre.log{margin:12px 0 0;background:#000;color:#cfcfcf;border:1px solid var(--line);border-radius:6px;padding:12px;height:230px;overflow:auto;font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all}
+[data-theme=light] pre.log{background:#0a0a0a}
+/* jobs */
+.jobs{align-items:start;display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+.job{overflow:hidden}
+.job .img{aspect-ratio:16/9;background:var(--card2);display:grid;place-items:center;color:var(--fg3);font-size:12px;overflow:hidden;border-bottom:1px solid var(--line)}
+.job .img img{width:100%;height:100%;object-fit:cover;display:block}
+.job .bd{padding:14px 16px;display:grid;gap:10px}
+.job h3{margin:0;font-size:14px;font-weight:600;display:flex;gap:8px;align-items:center}
+.kv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.kv div{border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+.kv small{display:block;color:var(--fg3);font-size:11px}
+.kv span{font-family:var(--mono);font-size:13px}
+.plys{display:grid;gap:4px}
+.ply{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:11.5px;color:var(--fg2)}
+.ply span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.empty{border:1px dashed var(--line2);border-radius:8px;padding:48px;text-align:center;color:var(--fg2)}
+/* tooltip */
+#tip{position:fixed;z-index:100;width:340px;max-width:calc(100vw - 24px);background:var(--card);border:1px solid var(--line2);border-radius:8px;box-shadow:var(--shadow);padding:14px 16px;font-size:13px;line-height:1.5;pointer-events:none;opacity:0;transform:translateY(2px);transition:opacity .12s,transform .12s;visibility:hidden}
+#tip.on{opacity:1;transform:none;visibility:visible}
+#tip .tt{display:flex;align-items:baseline;gap:8px;margin-bottom:6px;font-weight:600}
+#tip .tt code{font-weight:400;font-size:11.5px;color:var(--fg3)}
+#tip p{margin:0 0 8px;color:var(--fg)}
+#tip .ts{border-top:1px solid var(--line);padding-top:8px;margin-top:8px;color:var(--fg2)}
+#tip .ts i{display:block;font-style:normal;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--fg3);margin-bottom:2px}
+#tip .tf{margin-top:10px;font-size:11.5px;color:var(--fg3);font-family:var(--mono)}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--btn-bg);color:var(--btn-fg);padding:8px 14px;border-radius:6px;font-size:13px;z-index:200;opacity:0;transition:.2s;pointer-events:none}
+.toast.on{opacity:1}
+[hidden]{display:none!important}
+@media (max-width:960px){.grid{grid-template-columns:minmax(0,1fr)}.drop .or{flex-wrap:wrap}.vid{grid-template-columns:20px minmax(0,1fr) auto}.aside{position:static}.row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4z"/><path d="M12 12l8.5-4.6M12 12L3.5 7.4M12 12v9.5"/></svg>
+    majja3d
+  </div>
+  <nav>
+    <button data-tab="pipeline" aria-current="page">Pipeline</button>
+    <button data-tab="jobs">Jobs</button>
+  </nav>
+  <div class="sp"></div>
+  <span class="pill" id="lanpill" hidden></span>
+  <span class="pill" id="conn"><span class="dot"></span><span>connecting</span></span>
+  <button class="icon-btn" id="theme" title="Toggle theme" aria-label="Toggle theme">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+  </button>
+</header>
+
+<div class="wrap" id="v-pipeline">
+  <h1>Video in, 3D out.</h1>
+  <p class="lead">Drop a video of an object. majja3d finds the camera path, cuts the object out of every frame and trains an alpha-aware Gaussian splat, all on this computer.</p>
+  <div class="grid">
+    <div class="stack">
+      <div class="drop" id="drop">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
+        <h3>Drop videos here</h3>
+        <p>mp4, mov, mkv, webm. Files are copied into this workspace and never leave the computer.</p>
+        <button class="btn" id="browse">Choose files</button>
+        <input type="file" id="file" accept="video/*,.mkv,.mov" multiple hidden>
+        <div class="or"><input type="text" id="pathin" placeholder="or paste the full path of a video already on this computer" spellcheck="false"><button class="btn" id="addpath">Add</button></div>
+      </div>
+      <div class="vids" id="vids"></div>
+      <div id="recent" hidden></div>
+
+      <div class="card live" id="live" hidden>
+        <div class="hd"><h2>Live run</h2><span class="sp"></span><span class="pill" id="livepill"></span></div>
+        <div class="bd">
+          <div class="top"><span class="status" id="livestat"></span><span class="sp"></span><span class="mono" style="color:var(--fg2);font-size:12px" id="livetime"></span></div>
+          <div class="bar"><i id="livebar"></i></div>
+          <pre class="log" id="log"></pre>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hd"><h2>Pipeline steps</h2><span class="sp"></span><button class="btn sm" id="presets-reset">Reset all</button></div>
+        <div class="bd">
+          <div class="track" id="track"></div>
+          <div class="cap" id="trackcap"></div>
+          <div class="lbl">Presets</div>
+          <div class="chips" id="presets"></div>
+        </div>
+      </div>
+      <div class="stack" id="sections"></div>
+    </div>
+
+    <div class="aside">
+      <div class="card">
+        <div class="hd"><h2>Run</h2></div>
+        <div class="bd">
+          <dl class="sum" id="sum"></dl>
+          <div class="lbl" style="margin-top:16px">Command</div>
+          <pre class="cmd" id="cmd"></pre>
+          <div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm" id="copycmd">Copy command</button></div>
+          <div class="err" id="cmderr" hidden></div>
+          <div class="lbl" style="margin-top:16px">Run on</div>
+          <div class="seg" id="target" style="display:flex;gap:0;border:1px solid var(--bd);border-radius:8px;overflow:hidden">
+            <button class="btn sm" data-t="local" style="flex:1;border:0;border-radius:0">This computer</button>
+            <button class="btn sm" data-t="cloud" style="flex:1;border:0;border-radius:0">Kaggle GPU</button>
+            <button class="btn sm" data-t="modal" style="flex:1;border:0;border-radius:0">Modal GPU</button>
+          </div>
+          <div class="note" id="cloudnote" hidden style="margin-top:6px"></div>
+          <div style="margin-top:12px"><button class="btn primary big" id="run" disabled>Run pipeline</button></div>
+          <div style="margin-top:8px" id="stopwrap" hidden><button class="btn danger big" id="stop">Stop run</button></div>
+          <div class="note" id="runnote">Add a video to start.</div>
+        </div>
+      </div>
+      <div class="note" style="padding:0 4px">Hover the <span class="info" style="cursor:default">i</span> next to any setting to see what it does and what our experiments showed.</div>
+    </div>
+  </div>
+</div>
+
+<div class="wrap" id="v-jobs" hidden>
+  <h1>Jobs</h1>
+  <p class="lead">Everything the pipeline has processed in this workspace, newest first.</p>
+  <h2 id="cloudh" style="margin:24px 0 8px;font-size:15px" hidden>Kaggle runs</h2>
+  <div class="jobs" id="cloud"></div>
+  <h2 id="localh" style="margin:24px 0 8px;font-size:15px" hidden>This computer</h2>
+  <div class="jobs" id="jobs"></div>
+</div>
+
+<div id="tip" role="tooltip"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const el = (t, a = {}, ...kids) => { const e = t === "svg" ? document.createElementNS("http://www.w3.org/2000/svg", "svg") : document.createElement(t); for (const [k, v] of Object.entries(a)) { if (k === "class") e.setAttribute("class", v); else if (k === "html") e.innerHTML = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v); } for (const c of kids.flat()) if (c != null) e.append(c.nodeType ? c : document.createTextNode(c)); return e; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmtSize = n => n > 1e9 ? (n / 1e9).toFixed(2) + " GB" : n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.round(n / 1e3) + " KB";
+const fmtTime = s => { if (s == null) return ""; s = Math.round(s); const m = Math.floor(s / 60); return m ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`; };
+
+const S = { schema: null, values: {}, videos: [], run: null, current: null, jobs: [], uploads: [], cloud: [], target: "local", logOff: 0, logId: null, tab: "pipeline", online: false, lastRunId: null };
+const PRESETS = [
+  { name: "Smoke test", v: { quick: true }, d: "120 frames, 3,000 steps. Checks that everything runs." },
+  { name: "Object clip", v: { frames: 150, steps: 7000, rgb_arm: true, eval: "strict" }, d: "The settings of our Objectron runs (E-011/E-012): 150 frames, 7,000 steps, rgb baseline, strict evaluation." },
+  { name: "Pair of objects", v: { frames: 150, steps: 7000, rgb_arm: true, eval: "strict", instances: "all" }, d: "Same as Object clip, merging every detection so both objects are cut out." },
+  { name: "High quality", v: { quality: "high" }, d: "400 frames, 30,000 steps, 600k splat cap. Long." },
+];
+
+/* ---------- api */
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "X-Majja": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opt); let j = {}; try { j = await r.json(); } catch (e) { }
+  if (!r.ok && j.ok === undefined) j = { ok: false, error: "HTTP " + r.status };
+  return j;
+}
+function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2200); }
+
+/* ---------- values */
+const fields = () => S.schema.sections.flatMap(s => s.fields);
+const defOf = f => f.default == null ? "" : f.default;
+const isMod = f => { const v = S.values[f.key]; return f.type === "toggle" ? !!v !== !!f.default : String(v ?? "") !== String(defOf(f)); };
+function resetValues() { S.values = {}; for (const f of fields()) S.values[f.key] = f.type === "toggle" ? !!f.default : defOf(f); }
+function setVal(k, v) { S.values[k] = v; refresh(); }
+
+/* ---------- tooltips */
+const tip = $("#tip"); let tipTimer = null;
+function tipHtml(kind, key) {
+  if (kind === "stage") { const s = S.schema.stages.find(x => x.id === key); return `<div class="tt">${esc(s.label)} <code>${s.id}</code></div><p>${esc(s.info)}</p><div class="ts"><i>Tip</i>Click this step to stop the run right after it.</div>`; }
+  const f = fields().find(x => x.key === key); const h = f.help;
+  const rng = (f.min != null || f.max != null) ? ` · range ${f.min ?? ""}–${f.max ?? ""}` : (f.options ? ` · ${f.options.map(o => o || "none").join(" / ")}` : "");
+  const def = f.type === "toggle" ? (f.default ? "on" : "off") : (f.default == null || f.default === "" ? "preset / auto" : f.default);
+  return `<div class="tt">${esc(f.label)} <code>${esc(f.flag)}</code>${f.badge ? `<span class="badge">${esc(f.badge)}</span>` : ""}</div><p>${esc(h.what)}</p>` +
+    (h.effect ? `<div class="ts"><i>What changes</i>${esc(h.effect)}</div>` : "") +
+    (h.evidence ? `<div class="ts"><i>What we measured</i>${esc(h.evidence)}</div>` : "") +
+    `<div class="tf">default: ${esc(def)}${esc(rng)}</div>`;
+}
+function showTip(t) {
+  tip.innerHTML = tipHtml(t.dataset.tk, t.dataset.tv);
+  const r = t.getBoundingClientRect(), w = Math.min(340, innerWidth - 24); tip.style.width = w + "px";
+  tip.style.visibility = "hidden"; tip.classList.add("on"); const h = tip.offsetHeight; tip.classList.remove("on"); tip.style.visibility = "";
+  let x = r.right + 12; if (x + w > innerWidth - 12) x = Math.max(12, r.left - w - 12);
+  if (x < 12 || (r.right + 12 + w > innerWidth - 12 && r.left - w - 12 < 12)) x = Math.max(12, Math.min(innerWidth - w - 12, r.left));
+  let y = r.top + r.height / 2 - h / 2; y = Math.max(12, Math.min(innerHeight - h - 12, y));
+  if (x < r.right && x + w > r.left && y < r.bottom && y + h > r.top) y = r.bottom + 10 + h < innerHeight ? r.bottom + 10 : Math.max(12, r.top - h - 10);
+  tip.style.left = x + "px"; tip.style.top = y + "px"; tip.classList.add("on");
+}
+document.addEventListener("mouseover", e => { const t = e.target.closest("[data-tk]"); if (!t) return; clearTimeout(tipTimer); tipTimer = setTimeout(() => showTip(t), 90); });
+document.addEventListener("mouseout", e => { if (e.target.closest("[data-tk]")) { clearTimeout(tipTimer); tip.classList.remove("on"); } });
+document.addEventListener("focusin", e => { const t = e.target.closest("[data-tk]"); if (t) showTip(t); });
+document.addEventListener("focusout", () => tip.classList.remove("on"));
+addEventListener("scroll", () => tip.classList.remove("on"), true);
+
+/* ---------- controls */
+function control(f) {
+  const v = S.values[f.key];
+  if (f.type === "toggle") return el("button", { class: "sw", role: "switch", "aria-checked": String(!!v), "aria-label": f.label, onclick: () => setVal(f.key, !S.values[f.key]) });
+  if (f.type === "select") {
+    if (f.options.length <= 3) return el("div", { class: "seg", role: "group", "aria-label": f.label }, f.options.map(o => el("button", { "aria-pressed": String(String(v) === String(o)), onclick: () => setVal(f.key, o) }, o === "" ? "none" : o)));
+    return el("select", { "aria-label": f.label, onchange: e => setVal(f.key, e.target.value) }, f.options.map(o => el("option", { value: o, selected: String(v) === String(o) }, o === "" ? "none" : o)));
+  }
+  if (f.type === "number") {
+    const inp = el("input", { type: "number", value: v, min: f.min, max: f.max, step: f.step || (f.int ? 1 : "any"), placeholder: f.placeholder || "", "aria-label": f.label, oninput: e => { S.values[f.key] = e.target.value; refreshLight(); } });
+    if (f.step && f.min != null && f.max != null && f.max - f.min <= 1.01) {
+      const rg = el("input", { type: "range", min: f.min, max: f.max, step: f.step, value: v === "" ? defOf(f) : v, "aria-label": f.label + " slider", oninput: e => { S.values[f.key] = e.target.value; inp.value = e.target.value; refreshLight(); } });
+      inp.addEventListener("input", () => { rg.value = inp.value; });
+      return el("div", { class: "rng" }, rg, inp);
+    }
+    return inp;
+  }
+  return el("input", { type: "text", value: v, placeholder: f.placeholder || "", spellcheck: "false", "aria-label": f.label, oninput: e => { S.values[f.key] = e.target.value; refreshLight(); } });
+}
+function row(f) {
+  const r = el("div", { class: "row" + (isMod(f) ? " chg" : ""), "data-key": f.key },
+    el("div", { class: "rl" }, el("b", { "data-tk": "field", "data-tv": f.key }, f.label), el("button", { class: "info", "data-tk": "field", "data-tv": f.key, "aria-label": "About " + f.label, type: "button" }, "i"),
+      f.badge ? el("span", { class: "badge" }, f.badge) : null, el("button", { class: "rst", onclick: () => setVal(f.key, f.type === "toggle" ? !!f.default : defOf(f)) }, "Reset")),
+    control(f));
+  return r;
+}
+function buildSections() {
+  const box = $("#sections"); const open = {}; box.querySelectorAll("details").forEach(d => open[d.dataset.id] = d.open);
+  box.replaceChildren(...S.schema.sections.filter(s => s.id !== "quality" || true).map(sec => {
+    const n = sec.fields.filter(isMod).length;
+    const d = el("details", { class: "card sec", "data-id": sec.id, open: (open[sec.id] ?? sec.open) ? true : false },
+      el("summary", {}, el("svg", { class: "chev", width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, html: '<path d="M9 6l6 6-6 6"/>' }),
+        el("h2", {}, sec.title), el("p", {}, sec.desc), n ? el("span", { class: "mod" }, n + " changed") : null),
+      ...sec.fields.map(row));
+    return d;
+  }));
+}
+
+/* ---------- stage track */
+function buildTrack() {
+  const cur = S.current, running = S.run && S.run.running;
+  const stop = S.values.stop_after, from = S.values.from_stage;
+  const ci = cur && running ? cur.index - 1 : (cur && S.run ? (S.run.exit_code === 0 ? S.schema.stages.length : cur.index - 1) : -1);
+  const si = stop ? S.schema.stages.findIndex(s => s.id === stop) : S.schema.stages.length - 1;
+  const fi = from ? S.schema.stages.findIndex(s => s.id === from) : 0;
+  $("#track").replaceChildren(...S.schema.stages.map((s, i) => {
+    const cls = ["stg"]; if (S.run && cur) { if (i < ci) cls.push("done"); else if (i === ci && running) cls.push("active"); }
+    if (i > si || i < fi) cls.push("off"); if (stop === s.id) cls.push("stop");
+    return el("button", { class: cls.join(" "), "data-tk": "stage", "data-tv": s.id, onclick: () => setVal("stop_after", stop === s.id ? "" : s.id), "aria-label": s.label }, el("div", { class: "c" }, String(i + 1)), el("div", { class: "t" }, s.label));
+  }));
+  const names = S.schema.stages;
+  $("#trackcap").textContent = `Runs ${names[fi].label.toLowerCase()} → ${names[si].label.toLowerCase()}. Click a step to stop after it; click again to run to the end.` + (from ? "" : " Steps whose inputs are unchanged are skipped automatically.");
+}
+
+/* ---------- videos */
+function renderVids() {
+  const box = $("#vids"); box.hidden = !S.videos.length;
+  box.replaceChildren(...S.videos.map((v, i) => el("div", { class: "vid" },
+    el("svg", { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.6, style: "color:var(--fg2)", html: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5l4 2.5-4 2.5z" fill="currentColor"/>' }),
+    el("div", {}, el("div", { class: "nm", title: v.path || v.name }, v.name), v.up != null && v.up < 100 ? el("div", { class: "bar", style: "margin-top:4px" }, el("i", { style: `width:${v.up}%` })) : null),
+    el("span", { class: "meta" }, v.err ? v.err : v.up != null && v.up < 100 ? v.up + "%" : fmtSize(v.size || 0)),
+    el("button", { class: "icon-btn", style: "width:24px;height:24px;border:0", "aria-label": "Remove", onclick: () => { S.videos.splice(i, 1); refresh(); } }, "×"))));
+  const rec = S.uploads.filter(u => !S.videos.some(v => v.path === u.path)).slice(0, 6), r = $("#recent");
+  r.hidden = !rec.length; r.replaceChildren(...(rec.length ? [el("div", { class: "lbl", style: "margin-top:4px" }, "Recent uploads"), el("div", { class: "chips" }, rec.map(u => el("button", { class: "chip", onclick: () => { S.videos.push({ name: u.name, path: u.path, size: u.size }); refresh(); } }, "+ " + u.name)))] : []));
+}
+function uploadFile(f) {
+  const v = { name: f.name, size: f.size, up: 0 }; S.videos.push(v); refresh();
+  const x = new XMLHttpRequest(); x.open("POST", "/api/upload?name=" + encodeURIComponent(f.name)); x.setRequestHeader("X-Majja", "1");
+  x.upload.onprogress = e => { if (e.lengthComputable) { v.up = Math.round(e.loaded * 100 / e.total); renderVids(); } };
+  x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch (e) { } if (j.ok) { v.path = j.path; v.name = j.name; v.up = 100; } else { v.err = j.error || "upload failed"; v.up = 100; v.bad = true; } refresh(); };
+  x.onerror = () => { v.err = "upload failed"; v.bad = true; v.up = 100; refresh(); };
+  x.send(f);
+}
+const drop = $("#drop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => { [...e.dataTransfer.files].forEach(uploadFile); });
+addEventListener("dragover", e => e.preventDefault()); addEventListener("drop", e => e.preventDefault());
+$("#browse").onclick = () => $("#file").click();
+$("#file").onchange = e => { [...e.target.files].forEach(uploadFile); e.target.value = ""; };
+$("#addpath").onclick = () => { const p = $("#pathin").value.trim().replace(/^"|"$/g, ""); if (!p) return; S.videos.push({ name: p.split(/[\\/]/).pop(), path: p, size: 0 }); $("#pathin").value = ""; refresh(); };
+$("#pathin").addEventListener("keydown", e => { if (e.key === "Enter") $("#addpath").click(); });
+
+/* ---------- run panel */
+let cmdTimer = null;
+const readyVids = () => S.videos.filter(v => v.path && !v.err && (v.up == null || v.up >= 100));
+function refreshCmd() {
+  clearTimeout(cmdTimer);
+  cmdTimer = setTimeout(async () => {
+    const j = await api("/api/command", { values: S.values, videos: readyVids().map(v => v.path) });
+    $("#cmd").textContent = j.ok ? j.cmd : "—"; const e = $("#cmderr"); e.hidden = j.ok; e.textContent = j.error || ""; S.cmdOk = !!j.ok; updateRunBtn();
+  }, 160);
+}
+function updateRunBtn() {
+  const running = S.run && S.run.running, ups = S.videos.some(v => v.up != null && v.up < 100);
+  const cloud = S.target !== "local";
+  $("#run").textContent = S.target === "cloud" ? "Send to Kaggle" : S.target === "modal" ? "Send to Modal" : "Run pipeline";
+  $("#run").disabled = (!cloud && running) || !readyVids().length || ups || (!cloud && S.cmdOk === false) || !S.online || (cloud && readyVids().length !== 1);
+  document.querySelectorAll("#target button").forEach(b => b.style.background = b.dataset.t === S.target ? "var(--bg3, rgba(128,128,128,.25))" : "transparent");
+  $("#cloudnote").hidden = !cloud;
+  $("#stopwrap").hidden = !running;
+  if (cloud) { $("#runnote").textContent = readyVids().length > 1 ? "Cloud runs take one video at a time." : !readyVids().length ? "Add a video to start." : S.target === "modal" ? "Ready. Keep this computer and majja3d on until the run finishes (the link stays open)." : "Ready. The laptop can be switched off after the upload."; return; }
+  $("#runnote").textContent = running ? "A run is in progress. Keep this window and the majja3d console open." : ups ? "Uploading…" : !S.videos.length ? "Add a video to start." : "Ready.";
+}
+function renderSummary() {
+  const v = S.values, q = v.quality || "balanced", fr = v.frames || ({ fast: 150, balanced: 400, high: 400 }[q]), st = v.steps || ({ fast: 7000, balanced: 15000, high: 30000 }[q]);
+  const rows = [["Videos", readyVids().length || "none"], ["Target", v.target || "auto"], ["Frames", v.quick ? "120" : fr], ["Steps", v.quick ? "3,000" : Number(st).toLocaleString()],
+  ["rgb baseline", v.rgb_arm ? "on" : "off"], ["Evaluation", v.eval], ["Stops after", v.stop_after || "report"]];
+  $("#sum").replaceChildren(...rows.flatMap(([a, b]) => [el("dt", {}, a), el("dd", {}, String(b))]));
+}
+$("#copycmd").onclick = async () => { try { await navigator.clipboard.writeText($("#cmd").textContent); toast("Command copied"); } catch (e) { toast("Select the command and copy it"); } };
+$("#run").onclick = async (ev, ignore) => {
+  if (S.target === "cloud" || S.target === "modal") {
+    const j = await api("/api/cloud/submit", { values: S.values, videos: readyVids().map(v => v.path), provider: S.target === "modal" ? "modal" : "kaggle" });
+    if (!j.ok) { const e = $("#cmderr"); e.hidden = false; e.textContent = j.error; return; }
+    $("#cmderr").hidden = true; toast(S.target === "modal" ? "Sent to Modal. Keep majja3d open until it finishes." : "Sending to Kaggle. Progress is on the Jobs tab."); S.tab = "jobs"; document.querySelector('nav button[data-tab="jobs"]').click(); poll(); return;
+  }
+  const j = await api("/api/run", { values: S.values, videos: readyVids().map(v => v.path), ignore_flag: !!ignore });
+  if (!j.ok) {
+    if ((j.error || "").startsWith("flag") && confirm(j.error.replace(/^flag:\s*/, "") + "\n\nRun anyway?")) return $("#run").onclick(ev, true);
+    const e = $("#cmderr"); e.hidden = false; e.textContent = j.error; return;
+  }
+  S.logOff = 0; $("#log").textContent = ""; toast("Run started"); poll();
+};
+$("#stop").onclick = async () => { if (confirm("Stop the running pipeline? Finished stages are kept and a rerun resumes.")) { await api("/api/stop", {}); poll(); } };
+document.querySelectorAll("#target button").forEach(b => b.onclick = async () => {
+  S.target = b.dataset.t; try { localStorage.setItem("majja3d-target", S.target); } catch (e) { }
+  updateRunBtn();
+  if (S.target !== "local") {
+    const modal = S.target === "modal", n = $("#cloudnote"); n.textContent = modal ? "Checking your Modal login…" : "Checking your Kaggle token…";
+    const r = await api("/api/cloud/check", { provider: modal ? "modal" : "kaggle" });
+    n.textContent = r.ok ? (modal ? `Modal connected (${r.user}). The video goes to a Modal volume, runs on a rented GPU, and the results are downloaded here when it ends.`
+      : `Kaggle connected as ${r.user}. The video and code go to a private dataset in your account, the notebook runs on a Kaggle GPU, results come back here by themselves.`)
+      : (modal ? "Modal is not set up: " : "Kaggle is not set up: ") + (r.error || r.detail || "unknown problem") + " (see docs/CLOUD.md, 2-minute setup)";
+  }
+});
+try { const t = localStorage.getItem("majja3d-target"); if (["cloud", "local", "modal"].includes(t)) S.target = t; } catch (e) { }
+$("#presets-reset").onclick = () => { resetValues(); refresh(); };
+
+/* ---------- live */
+function renderLive() {
+  const r = S.run, box = $("#live"); box.hidden = !r; if (!r) return;
+  const cur = S.current || {}, run = r.running;
+  const dot = run ? "run" : r.exit_code === 0 ? "ok" : "bad";
+  $("#livepill").replaceChildren(el("span", { class: "dot " + dot }), run ? "running" : r.stopped ? "stopped" : r.exit_code === 0 ? "finished" : "failed (exit " + r.exit_code + ")");
+  const st = S.schema.stages.find(s => s.id === cur.stage);
+  $("#livestat").textContent = run ? (cur.slug ? cur.slug + " · " : "") + (st ? st.label : "starting…") : (r.exit_code === 0 ? "Finished" : r.stopped ? "Stopped" : "Failed. See the end of the log.");
+  $("#livetime").textContent = run ? `elapsed ${fmtTime(r.elapsed_s)}${cur.eta_s != null ? " · about " + fmtTime(cur.eta_s) + " left" : ""}` : `took ${fmtTime(r.elapsed_s)}`;
+  const pct = run ? Math.max(3, (((cur.index || 1) - 1) / (cur.of || 10)) * 100) : r.exit_code === 0 ? 100 : (cur.index ? (cur.index - 1) / (cur.of || 10) * 100 : 0);
+  $("#livebar").style.width = pct + "%";
+}
+async function pollLog() {
+  if (!S.run) return;
+  const j = await api(`/api/log?offset=${S.run.id === S.logId ? S.logOff : 0}`);
+  if (j.text !== undefined) {
+    const pre = $("#log"); if (S.run.id !== S.logId) { pre.textContent = ""; S.logId = S.run.id; }
+    if (j.text) { const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30; pre.textContent += j.text.replace(/\r/g, ""); if (pre.textContent.length > 120000) pre.textContent = pre.textContent.slice(-100000); if (stick) pre.scrollTop = pre.scrollHeight; }
+    S.logOff = j.offset;
+  }
+}
+
+/* ---------- jobs */
+function renderJobs() {
+  const box = $("#jobs");
+  if (!S.jobs.length) { box.replaceChildren(...((S.cloud || []).length ? [] : [el("div", { class: "empty", style: "grid-column:1/-1" }, "No jobs yet. Drop a video on the Pipeline tab.")])); return; }
+  box.replaceChildren(...S.jobs.map(j => {
+    const gap = j.core_alpha != null && j.core_rgb != null ? j.core_alpha - j.core_rgb : null, f = x => x == null ? "—" : x.toFixed(2);
+    const col = { done: "ok", running: "run", partial: "" }[j.status] ?? "";
+    const img = j.has_montage ? el("img", { src: `/files/results/${j.slug}/montage.jpg`, loading: "lazy", alt: j.slug }) : j.has_hints ? el("img", { src: `/files/jobs/${j.slug}/reports/hint_sheet.jpg`, loading: "lazy", alt: j.slug }) : "no preview yet";
+    return el("div", { class: "card job" }, el("div", { class: "img" }, img),
+      el("div", { class: "bd" },
+        el("h3", {}, el("span", { class: "dot " + col }), j.slug, el("span", { class: "sp" }), el("span", { class: "meta mono", style: "font-size:11.5px;color:var(--fg2);font-weight:400" }, j.status === "partial" ? `stopped at ${j.stage}` : j.status)),
+        el("div", { style: "color:var(--fg2);font-size:12.5px" }, [j.target && `target: ${j.target}`, j.frames && `${j.frames} frames`, j.steps && `${j.steps.toLocaleString()} steps`, j.eval && `${j.eval} eval`].filter(Boolean).join(" · ")),
+        j.core_alpha != null ? el("div", { class: "kv" }, el("div", {}, el("small", {}, "core PSNR alpha"), el("span", {}, f(j.core_alpha))), el("div", {}, el("small", {}, "core PSNR rgb"), el("span", {}, f(j.core_rgb))), el("div", {}, el("small", {}, "alpha − rgb"), el("span", {}, gap == null ? "—" : (gap > 0 ? "+" : "") + gap.toFixed(2)))) : null,
+        j.plys.length ? el("div", { class: "plys" }, j.plys.map(p => el("div", { class: "ply" }, el("span", { title: p }, p), el("button", { class: "btn sm", onclick: async () => { const path = `${j.result_dir}${S.schema.windows ? "\\" : "/"}${p}`; try { await navigator.clipboard.writeText(path); toast("Path copied"); } catch (e) { toast(path); } } }, "Copy path")))) : null,
+        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, j.plys.length ? el("a", { class: "btn sm primary", href: `/viewer?job=${encodeURIComponent(j.slug)}&file=${encodeURIComponent(j.plys.find(p => /alpha_clean/.test(p)) || j.plys.find(p => /alpha/.test(p)) || j.plys[0])}`, style: "text-decoration:none" }, "View 3D") : null,
+          j.plys.length > 1 ? el("a", { class: "btn sm", href: `/viewer?job=${encodeURIComponent(j.slug)}&compare=1`, style: "text-decoration:none;color:inherit" }, "Compare arms") : null,
+          j.plys.length || j.has_montage ? el("button", { class: "btn sm", onclick: async () => { const r = await api("/api/open", { job: j.slug }); toast(r.ok ? (S.schema.windows ? "Opened folder" : r.path) : r.error); } }, "Open folder") : null,
+          j.has_hints ? el("a", { class: "btn sm", href: `/files/jobs/${j.slug}/reports/hint_sheet.jpg`, target: "_blank", style: "text-decoration:none;color:inherit" }, "Hint masks") : null)));
+  }));
+}
+
+/* ---------- cloud runs */
+const PHASE = { uploading: "Uploading to Kaggle", queued: "Waiting for a Kaggle GPU", running: "Running on Kaggle", complete: "Finished on Kaggle", fetching: "Downloading results", done: "Done", failed: "Failed" };
+function renderCloud() {
+  const box = $("#cloud"), list = S.cloud || [];
+  $("#cloudh").hidden = !list.length; $("#localh").hidden = !list.length || !S.jobs.length; box.hidden = !list.length;
+  box.replaceChildren(...list.map(c => {
+    const col = c.phase === "done" ? "ok" : c.phase === "failed" ? "bad" : "run";
+    const best = (c.plys || []).find(p => /alpha_clean/.test(p)) || (c.plys || []).find(p => /alpha/.test(p)) || (c.plys || [])[0];
+    return el("div", { class: "card job" },
+      el("div", { class: "img" }, c.phase === "done" ? el("img", { src: `/files/results/${c.name}/montage.jpg`, alt: c.name, onerror: ev => ev.target.replaceWith("no preview") }) : PHASE[c.phase] || c.phase),
+      el("div", { class: "bd" },
+        el("h3", {}, el("span", { class: "dot " + col }), c.name, el("span", { class: "sp" }), el("span", { class: "meta mono", style: "font-size:11.5px;color:var(--fg2);font-weight:400" }, PHASE[c.phase] || c.phase)),
+        el("div", { style: "color:var(--fg2);font-size:12.5px" }, `${c.video} · ${c.provider === "modal" ? "Modal" : "Kaggle"} · ${fmtTime(c.elapsed_s)}${c.kaggle_status ? " · Kaggle: " + c.kaggle_status : ""}`),
+        c.tail ? el("div", { class: "mono", style: "font-size:11.5px;color:var(--fg2);margin-top:6px;word-break:break-word" }, c.tail) : null,
+        c.error ? el("div", { class: "err", style: "margin-top:8px" }, c.error) : null,
+        c.note ? el("div", { class: "note", style: "margin-top:6px" }, "Last check: " + c.note) : null,
+        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:10px" },
+          best ? el("a", { class: "btn sm primary", href: `/viewer?job=${encodeURIComponent(c.name + "_" + (c.provider || "kaggle"))}&file=${encodeURIComponent(best)}`, style: "text-decoration:none" }, "View 3D") : null,
+          (c.plys || []).length > 1 ? el("a", { class: "btn sm", href: `/viewer?job=${encodeURIComponent(c.name + "_" + (c.provider || "kaggle"))}&compare=1`, style: "text-decoration:none;color:inherit" }, "Compare arms") : null,
+          c.url ? el("a", { class: "btn sm", href: c.url, target: "_blank", rel: "noopener", style: "text-decoration:none;color:inherit" }, "Open on Kaggle") : null,
+          c.provider === "modal" && c.phase === "running" ? el("button", { class: "btn sm danger", onclick: async () => { if (confirm("Stop this Modal run?")) { await api("/api/cloud/stop", { name: c.name }); poll(); } } }, "Stop") : null,
+          ["complete", "failed", "running"].includes(c.phase) && c.url ? el("button", { class: "btn sm", onclick: async () => { await api("/api/cloud/pull", { name: c.name }); toast("Fetching results"); poll(); } }, "Fetch results now") : null,
+          !["uploading", "queued", "running", "fetching"].includes(c.phase) ? el("button", { class: "btn sm", onclick: async () => { await api("/api/cloud/forget", { name: c.name }); poll(); } }, "Remove from list") : null)));
+  }));
+}
+
+/* ---------- main loop */
+function refreshLight() { renderSummary(); refreshCmd(); buildTrack(); document.querySelectorAll(".row").forEach(r => { const f = fields().find(x => x.key === r.dataset.key); r.classList.toggle("chg", isMod(f)); }); document.querySelectorAll("details.sec").forEach(d => { const sec = S.schema.sections.find(s => s.id === d.dataset.id), n = sec.fields.filter(isMod).length; let m = d.querySelector("summary .mod"); if (n) { if (!m) { m = el("span", { class: "mod" }); d.querySelector("summary").append(m); } m.textContent = n + " changed"; } else if (m) m.remove(); }); }
+function refresh() {
+  buildSections(); buildTrack(); renderVids(); renderSummary(); refreshCmd(); renderLive(); updateRunBtn();
+  const ch = $("#presets"); if (!ch.children.length) PRESETS.forEach(p => ch.append(el("button", { class: "chip", title: p.d, onclick: () => { resetValues(); Object.assign(S.values, p.v); refresh(); toast(p.name + " applied"); } }, p.name)));
+}
+async function poll() {
+  const j = await api("/api/state");
+  S.online = j.jobs !== undefined; const c = $("#conn");
+  const lp = $("#lanpill"); if (j.lan && j.lan.on && j.lan.pin) { lp.hidden = false; lp.textContent = "Phone: " + (j.lan.url || "?").replace("http://", "").replace(/\/$/, "") + "  PIN " + j.lan.pin; } else lp.hidden = true;
+  c.replaceChildren(el("span", { class: "dot " + (S.online ? "ok" : "bad") }), S.online ? "connected" : "server not reachable");
+  if (S.online) {
+    S.run = j.run; S.current = j.current; S.jobs = j.jobs; S.uploads = j.uploads; S.cloud = j.cloud || [];
+    renderLive(); renderVids(); buildTrack(); updateRunBtn(); await pollLog();
+    if (S.tab === "jobs") { renderJobs(); renderCloud(); }
+    if (S.run && !S.run.running && S.lastRunId !== S.run.id) { if (S.lastRunId !== null) toast(S.run.exit_code === 0 ? "Run finished" : "Run ended"); }
+    S.lastRunId = S.run ? S.run.id : S.lastRunId;
+  }
+  clearTimeout(poll.t); poll.t = setTimeout(poll, S.run && S.run.running ? 1500 : 5000);
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-current", x === b ? "page" : "false")); $("#v-pipeline").hidden = S.tab !== "pipeline"; $("#v-jobs").hidden = S.tab !== "jobs"; if (S.tab === "jobs") renderJobs(); });
+$("#theme").onclick = () => { const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = t; try { localStorage.setItem("majja3d-theme", t); } catch (e) { } };
+try { const t = localStorage.getItem("majja3d-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"); document.documentElement.dataset.theme = t; } catch (e) { }
+
+(async function init() {
+  S.schema = await api("/api/schema");
+  if (!S.schema.sections) { $("#conn").lastChild.textContent = "server not reachable"; return; }
+  resetValues(); refresh(); poll();
+})();
+</script>
+</body>
+</html>

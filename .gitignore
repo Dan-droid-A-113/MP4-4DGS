@@ -1,0 +1,66 @@
+# Python pycache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Environments
+venv/
+.env
+
+# Large Assets and Pretrained Weights
+weights/**
+!weights/**/
+!weights/**/*.gitkeep
+vfms/**
+!vfms/**/
+!vfms/**/*.gitkeep
+*.tar.zst
+*.tar
+*.zst
+*.zip
+*.pt
+*.npz
+
+# Outputs & Temporary Files
+out*/
+tmp/
+*.mov
+*.mp4
+*.exr
+*.png
+*.jpg
+*.jpeg
+*.f16
+*.f32
+
+# Local / studio-specific files
+path_mappings.json
+.claude/
+
+# --- ck-3dgs-work additions (not upstream) ---
+data/clips/*
+data/derived/*
+data/hints/*
+!data/**/.gitkeep
+# keep small review figures (upstream ignores *.png globally)
+!experiments/**/figures/*.png
+
+# majja3d workspace (local data, environments, run outputs: never commit)
+gs-env/
+jobs/
+results/
+data/
+target/
+experiments/
+cloud/_runs/
+cloud/_ctx/
+third_party/*
+!third_party/MoGe/
+*.ply
+*.mkv
+*.webm
+# the web app's demo sample is the one exception
+!web/sample/
+!web/sample/*.ply
+!web/sample/*.jpg

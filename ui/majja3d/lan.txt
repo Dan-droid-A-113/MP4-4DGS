@@ -1,0 +1,1 @@
+PHONE: open http://172.25.225.126:7440/   PIN: 978087   (same Wi-Fi only)

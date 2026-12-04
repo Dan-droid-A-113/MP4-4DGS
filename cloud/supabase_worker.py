@@ -1,0 +1,182 @@
+"""Worker for the hosted majja3d app: moves scans between Supabase and Kaggle. Runs in GitHub Actions every ~10 min
+(.github/workflows/worker.yml), and can also be run by hand:  python cloud/supabase_worker.py
+
+  uploaded  -> download the video, submit a Kaggle run              -> queued
+  queued / running / fetching -> poll Kaggle; when complete, pull results,
+               upload scan.ply + thumb.jpg to the user's private folder -> done (or failed with a reason)
+
+Needs env: SUPABASE_URL, SUPABASE_SERVICE_KEY (service-role key: bypasses row-level security, keep it secret),
+and a Kaggle login (KAGGLE_API_TOKEN, or ~/.kaggle/access_token). Optional: MAJJA_MAX_ACTIVE (default 2).
+All state lives in the scans table, so a run that dies half-way is simply picked up again next time."""
+import calendar, json, os, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+import requests
+
+ROOT = Path(__file__).resolve().parents[1]
+KR = ROOT / "cloud" / "kaggle_run.py"
+URL = os.environ["SUPABASE_URL"].rstrip("/")
+KEY = os.environ["SUPABASE_SERVICE_KEY"]
+H = {"apikey": KEY, "Authorization": f"Bearer {KEY}"}
+MAX_ACTIVE = int(os.environ.get("MAJJA_MAX_ACTIVE", "2"))
+MAX_UPLOAD = 50 * 1024 * 1024 - 256 * 1024          # Supabase free plan: 50 MB per file
+GIVE_UP_H = 11                                       # Kaggle stops a session at 12 h
+
+
+def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def rows(query):
+    r = requests.get(f"{URL}/rest/v1/scans?{query}", headers=H, timeout=60); r.raise_for_status(); return r.json()
+
+
+def patch(sid, **fields):
+    r = requests.patch(f"{URL}/rest/v1/scans?id=eq.{sid}", headers={**H, "Content-Type": "application/json", "Prefer": "return=minimal"},
+                       data=json.dumps(fields), timeout=60)
+    r.raise_for_status()
+
+
+def download(bucket, path, dest):
+    with requests.get(f"{URL}/storage/v1/object/{bucket}/{path}", headers=H, stream=True, timeout=600) as r:
+        r.raise_for_status()
+        with open(dest, "wb") as f:
+            for chunk in r.iter_content(1 << 20): f.write(chunk)
+
+
+def upload(bucket, path, src, ctype):
+    with open(src, "rb") as f:
+        r = requests.post(f"{URL}/storage/v1/object/{bucket}/{path}", headers={**H, "Content-Type": ctype, "x-upsert": "true"}, data=f, timeout=600)
+    if r.status_code >= 300: raise RuntimeError(f"upload of {path} failed: HTTP {r.status_code} {r.text[:200]}")
+
+
+def kr(*args, timeout=3600):
+    """Run cloud/kaggle_run.py; it prints one JSON object as its last line."""
+    p = subprocess.run([sys.executable, str(KR), *map(str, args)], cwd=str(ROOT), capture_output=True, text=True, timeout=timeout)
+    for line in reversed((p.stdout or "").strip().splitlines()):
+        if line.startswith("{"):
+            try: return json.loads(line)
+            except ValueError: break
+    return {"ok": False, "error": ((p.stdout or "") + (p.stderr or "")).strip()[-600:] or f"exit {p.returncode}"}
+
+
+def args_for(settings):
+    a, q, subj = [], (settings or {}).get("quality", "balanced"), (settings or {}).get("subject", "auto")
+    if q == "quick": a.append("--quick")
+    elif q == "high": a.append("--quality=high")
+    if subj and subj != "auto": a.append(f"--target={subj}")
+    return a
+
+
+def kname(sid): return "s" + sid.replace("-", "")[:10]
+
+
+def shrink_ply(src, dst, limit):
+    """Keep the most opaque splats so the PLY fits the upload limit (binary little-endian 3DGS PLY)."""
+    data = Path(src).read_bytes(); he = data.index(b"end_header") + len("end_header"); he += 1 if data[he:he + 1] == b"\n" else 2
+    head = data[:he].decode("latin1").splitlines()
+    props = [l.split()[-1] for l in head if l.startswith("property")]
+    n = next(int(l.split()[-1]) for l in head if l.startswith("element vertex"))
+    stride = 4 * len(props); body = data[he:he + n * stride]
+    keep = max(1, (limit - he - 64) // stride)
+    if keep >= n: shutil.copy(src, dst); return n, n
+    import numpy as np
+    arr = np.frombuffer(body, dtype=np.float32).reshape(n, len(props))
+    order = np.argsort(-arr[:, props.index("opacity")], kind="stable")[:keep]
+    out = arr[np.sort(order)]
+    new_head = "\n".join(f"element vertex {keep}" if l.startswith("element vertex") else l for l in head) + "\n"
+    Path(dst).write_bytes(new_head.encode("latin1") + out.tobytes())
+    return n, keep
+
+
+def make_thumb(run_dir, dst):
+    """Crop a rendered view (subject on black) to the subject, pad, and save a 720 px tall JPEG."""
+    from PIL import Image
+    import numpy as np
+    ims = sorted((run_dir / "renders").glob("*.png")) or sorted(run_dir.parent.glob("montage.jpg"))
+    if not ims: return False
+    im = Image.open(ims[len(ims) // 2]).convert("RGB"); a = np.asarray(im).max(2)
+    ys, xs = np.nonzero(a > 12)
+    if len(xs) > 50:
+        x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max(); pad = int(0.12 * max(x1 - x0, y1 - y0))
+        im = im.crop((max(0, x0 - pad), max(0, y0 - pad), min(im.width, x1 + pad), min(im.height, y1 + pad)))
+    im.thumbnail((720, 720)); im.save(dst, "JPEG", quality=86)
+    return True
+
+
+def submit(s):
+    sid, name = s["id"], kname(s["id"])
+    log("submit", sid, s.get("title"))
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        ext = (s.get("video_path") or "x.mp4").rsplit(".", 1)[-1]
+        vid = tmp / f"{name}.{ext}"
+        download("videos", s["video_path"], vid)
+        res = kr("submit", vid, "--name", name, "--args-json", json.dumps(args_for(s.get("settings"))))
+        if not res.get("ok"): raise RuntimeError(res.get("error") or "Kaggle submit failed")
+        patch(sid, status="queued", kaggle_name=name, error=None)
+    except Exception as e:  # noqa
+        log("submit failed", sid, e)
+        patch(sid, status="failed", error=f"Could not start the run: {str(e)[:300]}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def finish(s):
+    sid, name, uid = s["id"], s["kaggle_name"], s["user_id"]
+    res = kr("pull", name, "--force")
+    if not res.get("ok"):
+        return patch(sid, status="failed", error=f"Could not fetch the result: {res.get('error', '')[:300]}")
+    d = Path(res["results"]); run = d / "cloud_run"
+    plys = sorted(d.glob("*_alpha_clean.ply")) or sorted(d.glob("*_alpha.ply"))
+    if not plys or str(res.get("exit_code")) not in ("0", "None"):
+        tail = ""
+        lp = run / "pipeline_stdout.log"
+        if lp.exists():
+            lines = [l.strip() for l in lp.read_text(errors="replace").splitlines() if l.strip()]
+            fails = [l for l in lines if "FAILED" in l or "TOO FEW" in l or "ONLY " in l or "NO TARGET" in l]
+            tail = (fails[-1] if fails else (lines[-1] if lines else ""))[-400:]
+        return patch(sid, status="failed", error=friendly(tail) or "The pipeline stopped without a reason in its log.")
+    ply = d / "upload_scan.ply"; n0, n1 = shrink_ply(plys[0], ply, MAX_UPLOAD)
+    upload("scans", f"{uid}/{sid}/scan.ply", ply, "application/octet-stream")
+    thumb = None
+    if make_thumb(run, d / "thumb.jpg"):
+        upload("scans", f"{uid}/{sid}/thumb.jpg", d / "thumb.jpg", "image/jpeg"); thumb = f"{uid}/{sid}/thumb.jpg"
+    m = {"flip": True, "splats": n1}
+    try:
+        rep = json.loads((run / "report.json").read_text()); m["psnr_core"] = rep["psnr"]["alpha_core_dB"]
+    except Exception: pass  # noqa
+    try:
+        po = json.loads((run / "poses.json").read_text()); m["poses"] = f"{po['registered']} / {po['n_images']} frames"
+    except Exception: pass  # noqa
+    if n1 < n0: m["trimmed_from"] = n0
+    patch(sid, status="done", ply_path=f"{uid}/{sid}/scan.ply", thumb_path=thumb, ply_bytes=ply.stat().st_size, metrics=m, error=None)
+    log("done", sid, m)
+
+
+def friendly(line):
+    if "TOO FEW DETECTIONS" in line or "NO TARGET" in line:
+        return "The subject couldn't be found in enough frames. If it's a person, choose \"A person\"; for objects, film closer so it fills more of the frame."
+    if "frames registered" in line or "NO MODEL" in line:
+        return "The camera path couldn't be worked out. Walk more slowly and keep more of the same background in view between frames."
+    return line
+
+
+def main():
+    active = rows("select=id,user_id,kaggle_name,status,updated_at,title&status=in.(queued,running,fetching)&order=created_at")
+    for s in active:
+        st = kr("status", s["kaggle_name"], timeout=300)
+        if not st.get("ok"): log("status error", s["id"], st.get("error")); continue
+        age_h = (time.time() - calendar.timegm(time.strptime(s["updated_at"][:19], "%Y-%m-%dT%H:%M:%S"))) / 3600   # Supabase stores UTC
+        if st.get("done"):
+            patch(s["id"], status="fetching"); finish(s)
+        elif st.get("status") == "running" and s["status"] != "running":
+            patch(s["id"], status="running")
+        elif age_h > GIVE_UP_H and s["status"] == "queued":
+            patch(s["id"], status="failed", error="No Kaggle GPU became free within 11 hours. Press Try again.")
+    busy = len([s for s in rows("select=id&status=in.(queued,running,fetching)")])
+    for s in rows("select=*&status=eq.uploaded&order=created_at"):
+        if busy >= MAX_ACTIVE: log("at the limit of", MAX_ACTIVE, "active runs; the rest wait"); break
+        submit(s); busy += 1
+
+
+if __name__ == "__main__":
+    main()

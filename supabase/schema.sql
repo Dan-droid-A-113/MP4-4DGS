@@ -1,0 +1,85 @@
+-- majja3d hosted app: run once in Supabase -> SQL Editor -> New query -> Run.
+-- One table (public.scans) and two private buckets. Row-level security means a signed-in user can only
+-- see, add and delete their own scans and files. Only the worker (service-role key, in GitHub secrets)
+-- can move a scan through the processing states or attach results.
+
+create table if not exists public.scans (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  title       text not null default 'Untitled scan' check (char_length(title) <= 80),
+  settings    jsonb not null default '{}'::jsonb,         -- {"subject": "auto"|"person", "quality": "quick"|"balanced"|"high"}
+  status      text not null default 'uploading'
+              check (status in ('uploading', 'uploaded', 'queued', 'running', 'fetching', 'done', 'failed')),
+  video_path  text,                                       -- videos/<user_id>/<id>.<ext>
+  video_bytes bigint default 0,
+  ply_path    text,                                       -- scans/<user_id>/<id>/scan.ply
+  thumb_path  text,                                       -- scans/<user_id>/<id>/thumb.jpg
+  ply_bytes   bigint default 0,
+  metrics     jsonb,                                      -- {"splats", "psnr_core", "poses", "minutes", "flip"}
+  kaggle_name text,
+  error       text,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists scans_user_created on public.scans (user_id, created_at desc);
+create index if not exists scans_status on public.scans (status);
+
+alter table public.scans enable row level security;
+
+drop policy if exists "own scans: read" on public.scans;
+drop policy if exists "own scans: add" on public.scans;
+drop policy if exists "own scans: change" on public.scans;
+drop policy if exists "own scans: delete" on public.scans;
+create policy "own scans: read"   on public.scans for select to authenticated using (user_id = auth.uid());
+create policy "own scans: add"    on public.scans for insert to authenticated with check (user_id = auth.uid() and status = 'uploading');
+create policy "own scans: change" on public.scans for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+create policy "own scans: delete" on public.scans for delete to authenticated using (user_id = auth.uid());
+
+-- Users may only rename a scan, mark their own upload finished, or ask for a failed scan to be retried.
+-- Everything else (results, metrics, processing states) is written by the worker with the service role.
+create or replace function public.scans_guard() returns trigger language plpgsql as $$
+begin
+  new.updated_at := now();
+  if coalesce(auth.role(), '') = 'service_role' then
+    return new;
+  end if;
+  if new.user_id <> old.user_id or new.ply_path is distinct from old.ply_path or new.thumb_path is distinct from old.thumb_path
+     or new.metrics is distinct from old.metrics or new.kaggle_name is distinct from old.kaggle_name
+     or new.settings is distinct from old.settings or new.ply_bytes is distinct from old.ply_bytes then
+    raise exception 'only the title can be changed';
+  end if;
+  if new.status <> old.status and not (
+       (old.status = 'uploading' and new.status = 'uploaded') or
+       (old.status = 'failed' and new.status = 'uploaded' and old.video_path is not null)) then
+    raise exception 'status change % -> % is not allowed', old.status, new.status;
+  end if;
+  if new.video_path is distinct from old.video_path and old.status <> 'uploading' then
+    raise exception 'the video can only be set while uploading';
+  end if;
+  return new;
+end $$;
+drop trigger if exists scans_guard on public.scans;
+create trigger scans_guard before update on public.scans for each row execute function public.scans_guard();
+
+-- Storage: private buckets, files live under a folder named after the user's id.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('videos', 'videos', false, 52428800, array['video/mp4', 'video/quicktime', 'video/webm', 'video/x-matroska']),
+       ('scans', 'scans', false, 52428800, null)
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "own videos: upload" on storage.objects;
+drop policy if exists "own videos: read" on storage.objects;
+drop policy if exists "own videos: delete" on storage.objects;
+drop policy if exists "own scan files: read" on storage.objects;
+drop policy if exists "own scan files: delete" on storage.objects;
+create policy "own videos: upload" on storage.objects for insert to authenticated
+  with check (bucket_id = 'videos' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "own videos: read" on storage.objects for select to authenticated
+  using (bucket_id = 'videos' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "own videos: delete" on storage.objects for delete to authenticated
+  using (bucket_id = 'videos' and (storage.foldername(name))[1] = auth.uid()::text);
+-- scan results are written only by the worker; owners can read and delete them
+create policy "own scan files: read" on storage.objects for select to authenticated
+  using (bucket_id = 'scans' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "own scan files: delete" on storage.objects for delete to authenticated
+  using (bucket_id = 'scans' and (storage.foldername(name))[1] = auth.uid()::text);
