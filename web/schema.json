@@ -1,0 +1,488 @@
+{
+ "sections": [
+  {
+   "id": "quality",
+   "title": "Quality",
+   "desc": "How much work to do: frames, training length and splat budget.",
+   "open": true,
+   "fields": [
+    {
+     "key": "quality",
+     "label": "Preset",
+     "type": "select",
+     "flag": "--quality",
+     "default": "balanced",
+     "help": {
+      "what": "Bundles three numbers: frames kept, Brush training steps and the splat cap. fast = 150 frames, 7,000 steps, 300k splats. balanced = 400, 15,000, 400k. high = 400, 30,000, 600k.",
+      "effect": "Higher presets look sharper but take much longer and use more disk.",
+      "evidence": "Our 150-frame, 7,000-step runs took about 12-15 min each on the RTX 3050 (E-012); the balanced Horse run took 64.7 min (E-006)."
+     },
+     "options": [
+      "fast",
+      "balanced",
+      "high"
+     ]
+    },
+    {
+     "key": "frames",
+     "label": "Frames",
+     "type": "number",
+     "flag": "--frames",
+     "default": null,
+     "help": {
+      "what": "Overrides how many frames are kept from the video. Leave empty to use the preset.",
+      "effect": "More frames give COLMAP more overlap to work with, but matching and training cost grow with the count.",
+      "evidence": "On the hard clip A, 250 frames registered 239 poses but 150 frames only 64 (E-009), so more frames can rescue weak overlap."
+     },
+     "int": true,
+     "min": 20,
+     "max": 1000,
+     "placeholder": "preset"
+    },
+    {
+     "key": "steps",
+     "label": "Training steps",
+     "type": "number",
+     "flag": "--steps",
+     "default": null,
+     "help": {
+      "what": "Overrides how many Brush optimisation steps to run. Leave empty to use the preset.",
+      "effect": "More steps refine detail until the gains flatten; time grows linearly.",
+      "evidence": "7,000 steps were used for the Objectron clips (E-011) and 15,000 for Horse (E-006)."
+     },
+     "int": true,
+     "min": 500,
+     "max": 100000,
+     "placeholder": "preset"
+    },
+    {
+     "key": "max_splats",
+     "label": "Max splats",
+     "type": "number",
+     "flag": "--max-splats",
+     "default": null,
+     "help": {
+      "what": "Asks Brush to cap the number of Gaussians. Leave empty to use the preset.",
+      "effect": "A lower cap would save memory and file size.",
+      "evidence": "Brush v0.3.0 did not enforce this cap in our tests (E-007), so splat counts came from its own growth rules."
+     },
+     "int": true,
+     "min": 10000,
+     "max": 5000000,
+     "placeholder": "preset"
+    },
+    {
+     "key": "train_res",
+     "label": "Training resolution",
+     "type": "number",
+     "flag": "--train-res",
+     "default": 720,
+     "help": {
+      "what": "Short side, in pixels, of the images Brush trains on.",
+      "effect": "Higher is sharper but uses more GPU memory and time.",
+      "evidence": "The 4 GB laptop peaked at 3.6-3.8 GB of VRAM at 720 (E-011), so going higher risks running out of memory."
+     },
+     "int": true,
+     "min": 256,
+     "max": 2160
+    },
+    {
+     "key": "quick",
+     "label": "Smoke test",
+     "type": "toggle",
+     "flag": "--quick",
+     "default": false,
+     "help": {
+      "what": "Runs 120 frames and 3,000 steps to check that everything works.",
+      "effect": "Fast, but the result is not meant to look good.",
+      "evidence": ""
+     }
+    }
+   ]
+  },
+  {
+   "id": "subject",
+   "title": "Subject",
+   "desc": "What to cut out of the video.",
+   "open": true,
+   "fields": [
+    {
+     "key": "target",
+     "label": "Target",
+     "type": "text",
+     "flag": "--target",
+     "default": "auto",
+     "help": {
+      "what": "What to cut out: auto (the most prominent non-person COCO object), a COCO class such as cup or laptop, or any text like red mug.",
+      "effect": "Text outside the 80 COCO classes (for example shoe) switches to the Grounding DINO + SAM2 engine, which downloads about 0.9 GB once.",
+      "evidence": "shoe, bottle, book and laptop were all cut out this way in E-011."
+     },
+     "placeholder": "auto"
+    },
+    {
+     "key": "hint_engine",
+     "label": "Hint engine",
+     "type": "select",
+     "flag": "--hint-engine",
+     "default": "auto",
+     "help": {
+      "what": "Which detector finds the object: Mask R-CNN (COCO classes only) or Grounding DINO + SAM2 (any text).",
+      "effect": "auto picks Mask R-CNN for auto/COCO and Grounding DINO for other text. Mask R-CNN is faster; Grounding DINO handles any word.",
+      "evidence": ""
+     },
+     "options": [
+      "auto",
+      "rcnn",
+      "dino"
+     ]
+    },
+    {
+     "key": "instances",
+     "label": "Instances",
+     "type": "select",
+     "flag": "--instances",
+     "default": "best",
+     "help": {
+      "what": "Text hints only. best keeps one detection per frame. all merges every detection in the frame.",
+      "effect": "Use all when the subject is a pair or a set (two shoes, three cups). With best the mask can flip between objects from frame to frame.",
+      "evidence": "On a pair of sandals, best gave -5.3 dB (alpha minus rgb core PSNR) and all gave -1.4 dB (E-011, E-012)."
+     },
+     "options": [
+      "best",
+      "all"
+     ]
+    },
+    {
+     "key": "min_detect",
+     "label": "Minimum detection rate",
+     "type": "number",
+     "flag": "--min-detect",
+     "default": 0.6,
+     "help": {
+      "what": "Stops the run if the target is found in fewer than this fraction of frames.",
+      "effect": "Raise it to be strict about bad hints; lower it to push through a hard clip.",
+      "evidence": "The book clip detected 83% of frames and still had 18 bad mattes (E-011), so a high rate does not guarantee clean masks."
+     },
+     "min": 0.05,
+     "max": 1,
+     "step": 0.05
+    }
+   ]
+  },
+  {
+   "id": "poses",
+   "title": "Camera poses",
+   "desc": "COLMAP settings. The defaults worked on every clip we tried.",
+   "open": false,
+   "fields": [
+    {
+     "key": "select",
+     "label": "Keyframe selection",
+     "type": "select",
+     "flag": "--select",
+     "default": "uniform",
+     "help": {
+      "what": "How frames are chosen. uniform takes the sharpest of every 2 frames. adaptive spreads frames evenly in measured camera motion.",
+      "effect": "adaptive can help long clips with uneven speed, but it registered worse on the hard clip.",
+      "evidence": "Hard clip A at 250 frames: uniform registered 239/250, adaptive 141/226 (E-009)."
+     },
+     "options": [
+      "uniform",
+      "adaptive"
+     ]
+    },
+    {
+     "key": "mapper",
+     "label": "Mapper",
+     "type": "select",
+     "flag": "--mapper",
+     "default": "auto",
+     "help": {
+      "what": "How COLMAP builds the model. global is fast; incremental is slower but more forgiving.",
+      "effect": "auto tries global first and falls back to incremental if fewer than 90% of frames register.",
+      "evidence": "Hard clip A: the global mapper got 71-111 frames where incremental got 239 (E-009)."
+     },
+     "options": [
+      "auto",
+      "global",
+      "incremental"
+     ]
+    },
+    {
+     "key": "matcher",
+     "label": "Matcher",
+     "type": "select",
+     "flag": "--matcher",
+     "default": "auto",
+     "help": {
+      "what": "Which image pairs to match. seq matches neighbours in the video; exh matches every pair.",
+      "effect": "auto tries seq with a window of 10, then 30, then exhaustive (up to 200 frames).",
+      "evidence": "GPU exhaustive matching of 250 frames took 17 s (E-009)."
+     },
+     "options": [
+      "auto",
+      "seq",
+      "exh"
+     ]
+    },
+    {
+     "key": "features",
+     "label": "Max features per image",
+     "type": "number",
+     "flag": "--features",
+     "default": null,
+     "help": {
+      "what": "Upper limit on SIFT keypoints per frame. Leave empty for the COLMAP default.",
+      "effect": "Fewer features speed up matching but can lose weak textures.",
+      "evidence": ""
+     },
+     "int": true,
+     "min": 500,
+     "max": 32000,
+     "placeholder": "default"
+    },
+    {
+     "key": "overlap",
+     "label": "Sequential window",
+     "type": "number",
+     "flag": "--overlap",
+     "default": 10,
+     "help": {
+      "what": "How many neighbouring frames each frame is matched against in seq mode.",
+      "effect": "A wider window helps if the camera moves back and forth, at a higher cost.",
+      "evidence": ""
+     },
+     "int": true,
+     "min": 2,
+     "max": 60
+    }
+   ]
+  },
+  {
+   "id": "matte",
+   "title": "Matte and despill",
+   "desc": "How CorridorKey builds the alpha matte from the hints.",
+   "open": true,
+   "fields": [
+    {
+     "key": "hint_quality",
+     "label": "Hint trust",
+     "type": "number",
+     "flag": "--hint-quality",
+     "default": 0.75,
+     "help": {
+      "what": "How much CorridorKey trusts the subject hints: 0 ignores them, 1 copies them.",
+      "effect": "Lower values let CorridorKey draw its own edges; higher values stick to the hint shape. If the hints are good, higher is safer.",
+      "evidence": "0.75 has been fixed since pipeline v1. No experiment of ours compares other values yet."
+     },
+     "min": 0,
+     "max": 1,
+     "step": 0.05
+    },
+    {
+     "key": "matte_scale",
+     "label": "Matte scale",
+     "type": "number",
+     "flag": "--matte-scale",
+     "default": 1.0,
+     "help": {
+      "what": "Scales frames before CorridorKey runs. 1.0 is native resolution.",
+      "effect": "Below 1.0 would be faster and use less memory but gives softer mattes.",
+      "evidence": "Not tested below 1.0 in our runs; the matte stage peaked at 15.5 of 16 GB of machine RAM at 1.0 (E-008)."
+     },
+     "min": 0.25,
+     "max": 1,
+     "step": 0.05
+    },
+    {
+     "key": "despill",
+     "label": "Despill strength",
+     "type": "number",
+     "flag": "--despill",
+     "default": 0.5,
+     "help": {
+      "what": "Removes colour bleed from the background on the edges of CorridorKey's foreground colour output (0 none, 1 full).",
+      "effect": "No effect on the splat today. This pipeline asks CorridorKey for alpha only and trains on the original photo times the matte, so despill never touches what Brush sees. It is passed through to CorridorKey and is part of the matte cache key, ready for when the pipeline trains on CorridorKey's foreground colours (not built yet).",
+      "evidence": "Never compared in our runs."
+     },
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "badge": "no effect yet"
+    },
+    {
+     "key": "keep_bad",
+     "label": "Keep bad mattes",
+     "type": "toggle",
+     "flag": "--keep-bad",
+     "default": false,
+     "help": {
+      "what": "By default, frames whose matte fails the check are left out of training. This keeps them.",
+      "effect": "Keeping them gives more views but can teach the splat wrong silhouettes.",
+      "evidence": "Book and laptop clips had 18 and 15 flagged frames (E-011)."
+     }
+    }
+   ]
+  },
+  {
+   "id": "training",
+   "title": "Splat training",
+   "desc": "Brush options and the comparison baseline.",
+   "open": false,
+   "fields": [
+    {
+     "key": "rgb_arm",
+     "label": "Train rgb baseline",
+     "type": "toggle",
+     "flag": "--rgb-arm",
+     "default": true,
+     "help": {
+      "what": "Also trains an unmasked rgb model at the same splat budget and reports the PSNR difference.",
+      "effect": "Adds about as much training time again, but it is the only way to know whether the alpha model is actually better.",
+      "evidence": "Alpha minus rgb core PSNR was within about 0.6 dB rerun noise on 3 of 5 clips (E-011, E-012)."
+     },
+     "locked": true
+    },
+    {
+     "key": "crop",
+     "label": "Crop to subject",
+     "type": "select",
+     "flag": "--crop",
+     "default": "off",
+     "help": {
+      "what": "auto crops all frames to the matte bounding box (with corrected intrinsics) so the object gets more pixels.",
+      "effect": "Only applied when it gives at least 1.25x more pixels on the subject.",
+      "evidence": "Never triggered on Horse or the Objectron clips (gain 1.0x), so the crop path is untested where it applies."
+     },
+     "options": [
+      "off",
+      "auto"
+     ]
+    },
+    {
+     "key": "no_clean",
+     "label": "Skip cleanup",
+     "type": "toggle",
+     "flag": "--no-clean",
+     "default": false,
+     "help": {
+      "what": "Skips the floater cleanup stage.",
+      "effect": "The raw model is always kept either way.",
+      "evidence": ""
+     }
+    }
+   ]
+  },
+  {
+   "id": "eval",
+   "title": "Evaluation",
+   "desc": "How held-out views are chosen for the report.",
+   "open": false,
+   "fields": [
+    {
+     "key": "eval",
+     "label": "Mode",
+     "type": "select",
+     "flag": "--eval",
+     "default": "standard",
+     "help": {
+      "what": "standard holds out every Nth frame. strict also leaves a gap of frames around each held-out view so it is not a neighbour of a training view.",
+      "effect": "Strict scores are lower and more honest.",
+      "evidence": "Standard is about 2.3-2.5 dB more optimistic in core PSNR than strict (E-008)."
+     },
+     "options": [
+      "standard",
+      "strict"
+     ]
+    },
+    {
+     "key": "eval_gap",
+     "label": "Strict gap",
+     "type": "number",
+     "flag": "--eval-gap",
+     "default": 2,
+     "help": {
+      "what": "Frames excluded on each side of a held-out view in strict mode.",
+      "effect": "Larger gaps are stricter but leave fewer training views.",
+      "evidence": ""
+     },
+     "int": true,
+     "min": 1,
+     "max": 10
+    }
+   ]
+  },
+  {
+   "id": "run",
+   "title": "Run control",
+   "desc": "Name the job, or run only part of the pipeline.",
+   "open": false,
+   "fields": [
+    {
+     "key": "force",
+     "label": "Continue past a failed pre-flight",
+     "type": "toggle",
+     "flag": "--force",
+     "default": false,
+     "help": {
+      "what": "Runs even if the pre-flight check says the video is unlikely to reconstruct.",
+      "effect": "Expect poor or failed poses on a flagged clip.",
+      "evidence": ""
+     }
+    }
+   ]
+  }
+ ],
+ "stages": [
+  {
+   "id": "extract",
+   "label": "Extract frames",
+   "info": "Decodes the video and keeps the sharpest frames (about 1% of run time)."
+  },
+  {
+   "id": "preflight",
+   "label": "Pre-flight check",
+   "info": "Scores blur, overlap, parallax, texture and exposure and warns before the slow stages (about 1%)."
+  },
+  {
+   "id": "poses",
+   "label": "Camera poses",
+   "info": "COLMAP finds where the camera was for every frame. Usually the slowest stage (about 40% of run time)."
+  },
+  {
+   "id": "hints",
+   "label": "Subject hints",
+   "info": "Finds the object in each frame (Mask R-CNN or Grounding DINO + SAM2) so the matte knows what to keep (about 6%)."
+  },
+  {
+   "id": "matte",
+   "label": "Video matting",
+   "info": "CorridorKey turns the hints into a soft alpha matte for every frame (about 17%)."
+  },
+  {
+   "id": "alpha",
+   "label": "Alpha frames",
+   "info": "Converts the matte to 16-bit PNG and checks it (about 2%)."
+  },
+  {
+   "id": "dataset",
+   "label": "Build dataset",
+   "info": "Packs frames, mattes and poses into the Brush training set and picks held-out views (about 2%)."
+  },
+  {
+   "id": "train",
+   "label": "Train splats",
+   "info": "Brush trains the alpha-aware 3D Gaussian splat, and an rgb baseline if enabled (about 27%)."
+  },
+  {
+   "id": "clean",
+   "label": "Clean splats",
+   "info": "Conservative removal of floaters; the original file is kept (about 1%)."
+  },
+  {
+   "id": "report",
+   "label": "Report",
+   "info": "Renders held-out views, computes PSNR/SSIM and writes montage + summary (about 1%)."
+  }
+ ]
+}

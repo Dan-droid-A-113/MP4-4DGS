@@ -33,12 +33,13 @@
 
 <main id="view" tabindex="-1"></main>
 
+<div id="tip" role="tooltip"></div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <dialog id="confirm">
   <form method="dialog">
     <h2 id="cfTitle"></h2>
     <p id="cfText"></p>
-    <div class="row">
+    <div class="btns">
       <button value="no" class="btn">Keep it</button>
       <button value="yes" class="btn primary" id="cfYes"></button>
     </div>

@@ -59,11 +59,21 @@ def kr(*args, timeout=3600):
 
 
 def args_for(settings):
-    a, q, subj = ["--rgb-arm"], (settings or {}).get("quality", "balanced"), (settings or {}).get("subject", "auto")   # rgb arm: the unmasked baseline, shown as a third view
-    if q == "quick": a.append("--quick")
-    elif q == "high": a.append("--quality=high")
-    if subj and subj != "auto": a.append(f"--target={subj}")
-    return a
+    """Pipeline flags for a scan. New scans send the laptop app's option values ({"values": {...}}), checked against the
+    same whitelist the laptop app uses (ui/majja3d/server.py SCHEMA) minus options the hosted app hides."""
+    settings = settings or {}
+    if isinstance(settings.get("values"), dict):
+        sys.path.insert(0, str(ROOT / "ui" / "majja3d")); sys.path.insert(0, str(ROOT / "cloud"))
+        import server, make_web_schema  # noqa: E401
+        vals = {k: v for k, v in settings["values"].items() if k not in make_web_schema.HIDDEN}
+        flags = server.build_flags(vals)        # raises server.BadRequest on anything outside the whitelist
+    else:                                       # older scans: just subject + quality
+        flags, q, subj = [], settings.get("quality", "balanced"), settings.get("subject", "auto")
+        if q == "quick": flags.append("--quick")
+        elif q == "high": flags.append("--quality=high")
+        if subj and subj != "auto": flags.append(f"--target={subj}")
+    if "--rgb-arm" not in flags: flags.append("--rgb-arm")   # the hosted app always makes the RGB version too
+    return flags
 
 
 def kname(sid): return "s" + sid.replace("-", "")[:10]
