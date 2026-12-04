@@ -1,4 +1,4 @@
-import { makeBackend, STATUS, STEPS } from "./backend.js";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js";
 import { startLiquid } from "./liquid.js";
 import { openViewer } from "./viewer.js";
 import { shrinkVideo } from "./shrink.js";
@@ -58,7 +58,7 @@ function signin() {
   setNav("");
   view.innerHTML = `
   <section class="signin">
-    <div class="mark"><svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="15" cy="17" rx="11" ry="7" transform="rotate(-25 15 17)" fill="var(--violet)"/><ellipse cx="24" cy="23" rx="10" ry="6" transform="rotate(30 24 23)" fill="var(--teal)" opacity=".85"/><ellipse cx="21" cy="12" rx="5" ry="3.2" transform="rotate(10 21 12)" fill="var(--ink-50)" opacity=".9"/></svg>majja3d</div>
+    <div class="mark"><svg viewBox="0 0 40 40" aria-hidden="true"><ellipse cx="15" cy="17" rx="11" ry="7" transform="rotate(-25 15 17)" fill="var(--violet)"/><ellipse cx="24" cy="23" rx="10" ry="6" transform="rotate(30 24 23)" fill="var(--muted)" opacity=".9"/><ellipse cx="21" cy="12" rx="5" ry="3.2" transform="rotate(10 21 12)" fill="var(--ink-50)" opacity=".9"/></svg>majja3d</div>
     <h1>Walk around it. Get it in 3D.</h1>
     <p>Film a short loop around an object or a person. majja3d cuts it out of the background and builds a 3D scan you can spin, zoom and download. Your scans are private to your account.</p>
     <div class="row">
@@ -132,7 +132,7 @@ function upload() {
           <label><input type="radio" name="quality" value="balanced" checked><span>Balanced</span></label>
           <label><input type="radio" name="quality" value="high"><span>High</span></label>
         </div>
-        <small id="qHint">About 35 minutes once a GPU is free.</small></fieldset>
+        <small id="qHint">About 40 minutes once a GPU is free.</small></fieldset>
       <ul class="tips">
         <li>Walk a full circle around the subject at a steady pace.</li>
         <li>Keep the subject still. People should hold a pose, hands included.</li>
@@ -142,7 +142,7 @@ function upload() {
       <button class="btn primary" id="start" disabled>Start scan</button>
     </form>
   </div>`;
-  const hints = { quick: "About 15 minutes once a GPU is free. Good for checking a video.", balanced: "About 35 minutes once a GPU is free.", high: "About 50 minutes once a GPU is free. Sharpest result." };
+  const hints = { quick: "About 20 minutes once a GPU is free. Good for checking a video.", balanced: "About 40 minutes once a GPU is free.", high: "About 60 minutes once a GPU is free. Sharpest result." };
   view.querySelectorAll('input[name="quality"]').forEach(r => r.onchange = () => $("#qHint").textContent = hints[r.value]);
   let file = null; const dz = $("#dz");
   const pick = f => {
@@ -190,7 +190,9 @@ async function scan(id) {
   <div class="vtop">
     <div class="vtitle"><h1>${esc(s.title)}</h1><p>${esc(ago(s.created_at))}</p>
       <div class="metrics">${m.splats ? `<span><b>${Number(m.splats).toLocaleString()}</b> splats</span>` : ""}${m.psnr_core ? `<span>sharpness <b>${Number(m.psnr_core).toFixed(1)} dB</b></span>` : ""}${m.poses ? `<span>camera views <b>${esc(m.poses)}</b></span>` : ""}</div>
-      ${s.note ? `<p>${esc(s.note)}</p>` : ""}</div>
+      <div class="variants" role="group" aria-label="Version">${VARIANTS.map(([k, label]) => `<button data-v="${k}" aria-pressed="false" ${hasVariant(s, k) ? "" : "disabled title=\"Not made for this scan\""}>${label}</button>`).join("")}</div>
+      <p class="vhint" id="vhint"></p>
+      ${s.note ? `<p class="vhint">${esc(s.note)}</p>` : ""}</div>
   </div>
   <div class="tools" role="toolbar" aria-label="View controls">
     <button data-t="spin" aria-pressed="false">Spin</button>
@@ -200,15 +202,28 @@ async function scan(id) {
     <a id="dl" download="${esc((s.title || "scan").replace(/[^\w-]+/g, "_"))}.ply">Download</a>
     <button id="del">Delete</button>
   </div>`;
-  const url = await api.plyUrl(s); $("#dl").href = url;
   $("#del").onclick = () => removeScan(s);
-  try {
-    viewer = await openViewer($("#cv"), url, { flip: !!(s.flip ?? m.flip), onProgress: (p, got) => { $("#ldBar").style.width = Math.round((p ?? 0.5) * 100) + "%"; $("#ldText").textContent = `Loading the scan · ${mb(got)}`; } });
-    $("#ld").remove();
-    view.querySelector('[data-t="flip"]').setAttribute("aria-pressed", String(viewer.state.flip));
-    view.querySelectorAll("[data-t]").forEach(b => b.onclick = () => b.setAttribute("aria-pressed", String(viewer.toggle(b.dataset.t))));
-    $("#reset").onclick = () => viewer.reset();
-  } catch (e) { $("#ldText").textContent = e.message || String(e); }
+  const stateOf = () => viewer ? { ...viewer.state } : null;
+  const load = async key => {
+    view.querySelectorAll("[data-v]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === key)));
+    $("#vhint").textContent = (VARIANTS.find(v => v[0] === key) || [])[2] || "";
+    const keepView = stateOf();
+    if (viewer) { viewer.destroy(); viewer = null; }
+    const old = $("#cv"), cv = old.cloneNode(false); old.replaceWith(cv);   // a fresh canvas per model (WebGL contexts are not reused)
+    let ld = $("#ld");
+    if (!ld) { ld = document.createElement("div"); ld.className = "loading"; ld.id = "ld"; ld.innerHTML = '<div class="box"><div id="ldText">Loading</div><div class="bar teal"><b id="ldBar" style="width:5%"></b></div></div>'; view.append(ld); }
+    const url = await api.plyUrl(s, key); $("#dl").href = url; $("#dl").download = `${(s.title || "scan").replace(/[^\w-]+/g, "_")}_${key}.ply`;
+    try {
+      viewer = await openViewer(cv, url, { flip: !!(s.flip ?? m.flip), onProgress: (p, got) => { $("#ldBar").style.width = Math.round((p ?? 0.5) * 100) + "%"; $("#ldText").textContent = `Loading ${key.replace("_", " ")} · ${mb(got)}`; } });
+      if (keepView) { Object.assign(viewer.state, { yaw: keepView.yaw, pitch: keepView.pitch, dist: keepView.dist, panX: keepView.panX, panY: keepView.panY, spin: keepView.spin, spinA: keepView.spinA, flip: keepView.flip, points: keepView.points }); viewer.refresh(); }
+      ld.remove();
+      view.querySelectorAll("[data-t]").forEach(b => b.setAttribute("aria-pressed", String(!!viewer.state[b.dataset.t])));
+    } catch (e) { $("#ldText").textContent = e.message || String(e); }
+  };
+  view.querySelectorAll("[data-t]").forEach(b => b.onclick = () => viewer && b.setAttribute("aria-pressed", String(viewer.toggle(b.dataset.t))));
+  $("#reset").onclick = () => viewer && viewer.reset();
+  view.querySelectorAll("[data-v]").forEach(b => b.onclick = () => !b.disabled && load(b.dataset.v));
+  await load(hasVariant(s, "alpha_clean") ? "alpha_clean" : "alpha");
 }
 function workPage(s) {
   const st = STATUS[s.status] || STATUS.failed, failed = s.status === "failed";

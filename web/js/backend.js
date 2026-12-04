@@ -59,7 +59,7 @@ async function supabaseBackend() {
       return data;
     },
     thumbUrl: s => signed("scans", s.thumb_path),
-    plyUrl: s => signed("scans", s.ply_path),
+    plyUrl: (s, key) => signed("scans", variantPath(s, key)),
     async create({ title, settings, file, onProgress }) {
       const uid = session.user.id, ext = (file.name.split(".").pop() || "mp4").toLowerCase().replace(/[^a-z0-9]/g, "") || "mp4";
       const { data: row, error } = await sb.from("scans").insert({ title, settings, status: "uploading", video_bytes: file.size }).select().single();
@@ -111,13 +111,23 @@ function uploadError(x) {
   catch { return `Upload failed (HTTP ${x.status}).`; }
 }
 
+/* the three versions of a finished scan; older rows only have ply_path */
+export const VARIANTS = [
+  ["alpha_clean", "Alpha clean", "The matted scan with stray, see-through splats removed."],
+  ["alpha", "Alpha", "The matted scan exactly as trained."],
+  ["rgb", "RGB", "Trained on the full video frames, background included: the baseline the matting is compared against."],
+];
+export const variantPath = (s, key) => (s.metrics && s.metrics.files && key ? s.metrics.files[key] : "") || (!key || key === "alpha_clean" || key === "alpha" ? s.ply_path : "") || "";
+export const hasVariant = (s, key) => !!(s.metrics && s.metrics.files ? s.metrics.files[key] : (key === "alpha_clean" && s.ply_path));
+const SAMPLE_METRICS = { psnr_core: 27.66, splats: 20594, poses: "363 / 378 frames", files: { alpha_clean: "sample/mouse.ply", alpha: "sample/mouse_alpha.ply" } };
+
 /* ---------------- demo ---------------- */
 function demoBackend() {
   const now = Date.now();
   const scans = [{
     id: "sample-mouse", title: "Desk mouse", status: "done", created_at: new Date(now - 86400e3).toISOString(),
-    ply_path: "sample/mouse.ply", thumb_path: "sample/mouse.jpg", ply_bytes: 3604798, video_bytes: 0, flip: false,
-    metrics: { psnr_core: 27.66, splats: 15268, poses: "363 / 378 frames", minutes: 20 }, settings: { quality: "balanced", subject: "auto" },
+    ply_path: "sample/mouse.ply", thumb_path: "sample/mouse.jpg", ply_bytes: 9747068, video_bytes: 0, flip: false,
+    metrics: SAMPLE_METRICS, settings: { quality: "balanced", subject: "auto" },
   }];
   let user = null, cb = () => {};
   const SIM = [["uploaded", 3000], ["queued", 4000], ["running", 9000], ["fetching", 3000]];
@@ -130,7 +140,7 @@ function demoBackend() {
     async list() { return scans.map(s => ({ ...s })); },
     async get(id) { const s = scans.find(x => x.id === id); return s ? { ...s } : null; },
     thumbUrl: async s => s.thumb_path || "",
-    plyUrl: async s => s.ply_path || "",
+    plyUrl: async (s, key) => variantPath(s, key),
     async create({ title, settings, file, onProgress }) {
       const id = "demo-" + Math.random().toString(36).slice(2, 8);
       const s = { id, title, settings, status: "uploading", created_at: new Date().toISOString(), video_bytes: file.size, metrics: null };
@@ -138,8 +148,8 @@ function demoBackend() {
       for (let p = 0; p <= 1.001; p += 0.1) { onProgress && onProgress(Math.min(1, p)); await sleep(120); }
       (async () => {
         for (const [st, ms] of SIM) { s.status = st; await sleep(ms); }
-        Object.assign(s, { status: "done", ply_path: "sample/mouse.ply", thumb_path: "sample/mouse.jpg", ply_bytes: 3604798,
-          metrics: { psnr_core: 27.66, splats: 15268, poses: "363 / 378 frames", minutes: 20 }, note: "Demo mode shows the sample scan as the result." });
+        Object.assign(s, { status: "done", ply_path: "sample/mouse.ply", thumb_path: "sample/mouse.jpg", ply_bytes: 9747068,
+          metrics: SAMPLE_METRICS, note: "Demo mode shows the sample scan as the result." });
       })();
       return id;
     },

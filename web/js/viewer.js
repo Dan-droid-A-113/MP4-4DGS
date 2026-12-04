@@ -58,6 +58,7 @@ export async function openViewer(canvas, url, { onProgress, flip = false } = {})
     toggle(k) { S[k] = !S[k]; need = true; return S[k]; },
     state: S,
     reset,
+    refresh() { need = true; },
     destroy() { alive = false; if (R.worker) R.worker.terminate(); const ext = R.gl.getExtension("WEBGL_lose_context"); ext && ext.loseContext(); },
   };
 }

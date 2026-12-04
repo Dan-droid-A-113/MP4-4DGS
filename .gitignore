@@ -64,3 +64,7 @@ third_party/*
 !web/sample/
 !web/sample/*.ply
 !web/sample/*.jpg
+
+FIX_AUTHOR.bat
+PUSH.bat
+.commit_msg.txt

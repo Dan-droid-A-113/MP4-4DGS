@@ -59,7 +59,7 @@ def kr(*args, timeout=3600):
 
 
 def args_for(settings):
-    a, q, subj = [], (settings or {}).get("quality", "balanced"), (settings or {}).get("subject", "auto")
+    a, q, subj = ["--rgb-arm"], (settings or {}).get("quality", "balanced"), (settings or {}).get("subject", "auto")   # rgb arm: the unmasked baseline, shown as a third view
     if q == "quick": a.append("--quick")
     elif q == "high": a.append("--quality=high")
     if subj and subj != "auto": a.append(f"--target={subj}")
@@ -126,8 +126,10 @@ def finish(s):
     if not res.get("ok"):
         return patch(sid, status="failed", error=f"Could not fetch the result: {res.get('error', '')[:300]}")
     d = Path(res["results"]); run = d / "cloud_run"
-    plys = sorted(d.glob("*_alpha_clean.ply")) or sorted(d.glob("*_alpha.ply"))
-    if not plys or str(res.get("exit_code")) not in ("0", "None"):
+    variants = {"alpha": next(iter(sorted(d.glob("*_alpha.ply"))), None), "alpha_clean": next(iter(sorted(d.glob("*_alpha_clean.ply"))), None),
+                "rgb": next(iter(sorted(d.glob("*_rgb.ply"))), None)}
+    variants = {k: v for k, v in variants.items() if v}
+    if not variants or str(res.get("exit_code")) not in ("0", "None"):
         tail = ""
         lp = run / "pipeline_stdout.log"
         if lp.exists():
@@ -135,20 +137,25 @@ def finish(s):
             fails = [l for l in lines if "FAILED" in l or "TOO FEW" in l or "ONLY " in l or "NO TARGET" in l]
             tail = (fails[-1] if fails else (lines[-1] if lines else ""))[-400:]
         return patch(sid, status="failed", error=friendly(tail) or "The pipeline stopped without a reason in its log.")
-    ply = d / "upload_scan.ply"; n0, n1 = shrink_ply(plys[0], ply, MAX_UPLOAD)
-    upload("scans", f"{uid}/{sid}/scan.ply", ply, "application/octet-stream")
+    files, total, counts = {}, 0, {}
+    for k, src in variants.items():
+        tmp = d / f"upload_{k}.ply"; n0, n1 = shrink_ply(src, tmp, MAX_UPLOAD)
+        upload("scans", f"{uid}/{sid}/{k}.ply", tmp, "application/octet-stream")
+        files[k] = f"{uid}/{sid}/{k}.ply"; total += tmp.stat().st_size; counts[k] = n1
+        if n1 < n0: counts[k + "_trimmed_from"] = n0
     thumb = None
     if make_thumb(run, d / "thumb.jpg"):
         upload("scans", f"{uid}/{sid}/thumb.jpg", d / "thumb.jpg", "image/jpeg"); thumb = f"{uid}/{sid}/thumb.jpg"
-    m = {"flip": True, "splats": n1}
+    main = "alpha" if "alpha" in files else next(iter(files))
+    m = {"flip": True, "splats": counts.get(main), "files": files, "counts": counts}
     try:
         rep = json.loads((run / "report.json").read_text()); m["psnr_core"] = rep["psnr"]["alpha_core_dB"]
+        if "rgb_core_dB" in rep["psnr"]: m["psnr_core_rgb"] = rep["psnr"]["rgb_core_dB"]
     except Exception: pass  # noqa
     try:
         po = json.loads((run / "poses.json").read_text()); m["poses"] = f"{po['registered']} / {po['n_images']} frames"
     except Exception: pass  # noqa
-    if n1 < n0: m["trimmed_from"] = n0
-    patch(sid, status="done", ply_path=f"{uid}/{sid}/scan.ply", thumb_path=thumb, ply_bytes=ply.stat().st_size, metrics=m, error=None)
+    patch(sid, status="done", ply_path=files[main], thumb_path=thumb, ply_bytes=total, metrics=m, error=None)
     log("done", sid, m)
 
 
