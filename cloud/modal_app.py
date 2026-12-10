@@ -52,7 +52,8 @@ poll_image = (modal.Image.debian_slim(python_version="3.12").pip_install("reques
 app = modal.App("majja3d")
 
 
-@app.function(image=poll_image, secrets=[modal.Secret.from_name("majja3d-supabase")], schedule=modal.Period(minutes=2), timeout=300)
+@app.function(image=poll_image, secrets=[modal.Secret.from_name("majja3d-supabase")], schedule=modal.Period(minutes=2), timeout=300,
+              cpu=0.125, memory=256)      # the smallest container Modal offers: each check costs a fraction of a cent
 def poll_uploads():
     """Every 2 minutes: start a GPU run for each newly uploaded scan and catch runs that died. Costs a few seconds of CPU."""
     sys.path.insert(0, "/root/cloud")
