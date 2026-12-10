@@ -1,6 +1,7 @@
 """majja3d on a Modal GPU (pay per second, scales to zero; the Starter plan's monthly free credit covers roughly 30 scans).
 
-Two entry points share one image:
+Entry points:
+  poll_uploads - runs on its own every 2 minutes once deployed: picks up new uploads and spawns run_scan for them.
   run_scan  - used by the hosted web app. Deployed once (`modal deploy cloud/modal_app.py`, done by
               .github/workflows/modal-deploy.yml); cloud/supabase_worker.py spawns it for each uploaded scan. It downloads the
               video from Supabase, runs the pipeline, uploads alpha clean / alpha / rgb + a thumbnail and marks the scan done.
@@ -44,7 +45,19 @@ if modal.is_local():
 else:
     image = modal.Image.debian_slim()     # inside the container the real image is already in place
 
+# a small CPU image for the upload poller: no GPU, no weights
+poll_image = (modal.Image.debian_slim(python_version="3.12").pip_install("requests", "numpy", "pillow", "modal")
+              .add_local_file(HERE / "supabase_worker.py", "/root/cloud/supabase_worker.py")) if modal.is_local() else modal.Image.debian_slim()
+
 app = modal.App("majja3d")
+
+
+@app.function(image=poll_image, secrets=[modal.Secret.from_name("majja3d-supabase")], schedule=modal.Period(minutes=2), timeout=300)
+def poll_uploads():
+    """Every 2 minutes: start a GPU run for each newly uploaded scan and catch runs that died. Costs a few seconds of CPU."""
+    sys.path.insert(0, "/root/cloud")
+    import supabase_worker
+    supabase_worker.main()
 vol = modal.Volume.from_name("majja3d-data", create_if_missing=True)
 
 

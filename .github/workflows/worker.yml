@@ -1,4 +1,5 @@
-# Moves scans between Supabase and a cloud GPU (cloud/supabase_worker.py). Runs every 5 minutes.
+# Backup for the Modal poller (modal_app.poll_uploads, every 2 min): GitHub runs this schedule only a few times a day.
+# Still needed for Kaggle runs, which are polled from here.
 # Secrets (repo Settings -> Secrets and variables -> Actions):
 #   SUPABASE_URL, SUPABASE_SERVICE_KEY      (Supabase -> Project Settings -> API: Project URL, service_role key)
 #   MODAL_TOKEN_ID, MODAL_TOKEN_SECRET      (modal.com -> Settings -> API Tokens) - first choice, no queue

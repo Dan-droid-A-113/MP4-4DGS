@@ -191,7 +191,8 @@ def friendly(line):
 
 
 def modal_ready():
-    return bool(os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET"))
+    # inside a Modal container (the poll_uploads schedule) the container's own credentials are used
+    return bool(os.environ.get("MODAL_TASK_ID") or (os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET")))
 
 
 def modal_spent_usd():
