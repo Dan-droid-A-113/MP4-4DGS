@@ -1,4 +1,5 @@
 import { startFluid } from "./fluid.js?v=20261210";
+import { asciiHands } from "./ascii.js?v=20261210";
 // Landing page: the phosphor hands with blue ink flowing between the fingertips, a scanner HUD, and a short dossier.
 
 const STEPS = [
@@ -24,10 +25,10 @@ export function renderHome(view, { signedIn, start, demo = false }) {
   view.innerHTML = `
   <div class="hm">
     <section class="hm-hero" aria-label="majja3d">
-      <div class="hm-bg" aria-hidden="true"></div>
+      <canvas class="hm-bg" aria-hidden="true"></canvas>
       <canvas class="hm-fluid" aria-hidden="true"></canvas>
       <h1 class="hm-word" aria-label="majja3d">${[..."MAJJA3D"].map((c, i) => `<span style="--i:${i}">${c}</span>`).join("")}</h1>
-      <div class="hm-fg" aria-hidden="true"></div>
+      <canvas class="hm-fg" aria-hidden="true"></canvas>
       <div class="hud" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       <div class="hm-top">
         <a class="hm-mark" href="#/home" aria-label="majja3d home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4z"/><path d="M12 12l8.5-4.6M12 12L3.5 7.4M12 12v9.5"/></svg></a>
@@ -84,14 +85,14 @@ export function renderHome(view, { signedIn, start, demo = false }) {
 
   // picture placement: cover on wide screens; on tall screens zoom out around the gap between the fingertips so both hands show
   const IMG = { w: 735, h: 490 }, REAL_TIP = [0.503, 0.495], DOT_TIP = [0.4585, 0.535];
-  const layers = [view.querySelector(".hm-bg"), view.querySelector(".hm-fg")];
+  const art = asciiHands(view.querySelector(".hm-bg"), view.querySelector(".hm-fg"), { still });
   const ret = view.querySelector(".reticle"), retC = view.querySelector(".rt-c");
   let rect = { x: 0, y: 0, w: 1, h: 1 };
   const place = () => {
     const W = hero.clientWidth, Hh = hero.clientHeight;
     if (W / Hh >= 1.15) { const sc = Math.max(W / IMG.w, Hh / IMG.h); rect = { w: IMG.w * sc, h: IMG.h * sc }; rect.x = (W - rect.w) / 2; rect.y = (Hh - rect.h) / 2; }
     else { rect = { w: W * 1.9 }; rect.h = rect.w * IMG.h / IMG.w; rect.x = W * .5 - .48 * rect.w; rect.y = Hh * .40 - .515 * rect.h; }
-    for (const l of layers) { l.style.backgroundSize = `${rect.w}px ${rect.h}px`; l.style.backgroundPosition = `${rect.x}px ${rect.y}px`; }
+    art.place(rect);
     const cx = rect.x + (REAL_TIP[0] + DOT_TIP[0]) / 2 * rect.w, cy = rect.y + (REAL_TIP[1] + DOT_TIP[1]) / 2 * rect.h;
     ret.style.left = cx + "px"; ret.style.top = cy + "px";
     retC.textContent = `${String(Math.round(cx)).padStart(4, "0")} · ${String(Math.round(cy)).padStart(4, "0")}`;
@@ -126,5 +127,5 @@ export function renderHome(view, { signedIn, start, demo = false }) {
     for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; fluid.splat(x, y, Math.cos(a) * 60, Math.sin(a) * 60, 0.08); } };
   addEventListener("pointermove", onMove, { passive: true }); hero.addEventListener("pointerdown", onDown);
   const stop = () => { cancelAnimationFrame(raf); io && io.disconnect(); fluid && fluid.destroy(); removeEventListener("pointermove", onMove); };
-  return () => { alive = false; stop(); removeEventListener("resize", onResize); document.body.classList.remove("home-open"); };
+  return () => { alive = false; stop(); art.destroy(); removeEventListener("resize", onResize); document.body.classList.remove("home-open"); };
 }

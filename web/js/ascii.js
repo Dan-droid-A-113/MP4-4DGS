@@ -1,0 +1,107 @@
+// Text-character pictures: the landing page hands, and the 3D viewer's ASCII mode.
+export const RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const STOPS = [[2, 5, 11], [14, 40, 98], [58, 118, 214], [150, 205, 255], [232, 246, 255]];   // the phosphor ramp in DESIGN.md
+const VOID = "#02050b", FONT = "VT323, ui-monospace, monospace";
+
+export const glyph = t => RAMP[Math.max(0, Math.min(RAMP.length - 1, Math.round(t * (RAMP.length - 1))))];
+export function phosphor(t) {
+  t = Math.max(0, Math.min(1, t)) * (STOPS.length - 1);
+  const i = Math.min(STOPS.length - 2, Math.floor(t)), f = t - i, a = STOPS[i], b = STOPS[i + 1];
+  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * f)},${Math.round(a[1] + (b[1] - a[1]) * f)},${Math.round(a[2] + (b[2] - a[2]) * f)})`;
+}
+const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+const sampler = () => { const c = document.createElement("canvas"); return [c, c.getContext("2d", { willReadFrequently: true })]; };
+// the dotted hand: a regular lattice of round glyphs inside a clean outline of the hand (assets/dot_mask.png)
+// character cells packed tight: one glyph's advance wide, a little under the font size tall
+export function cellSize(W) {
+  const fs = Math.max(9, Math.round(W / 110)), m = document.createElement("canvas").getContext("2d");
+  m.font = `${fs}px ${FONT}`;
+  return [Math.max(4, m.measureText("M").width), Math.round(fs * 0.82), fs];
+}
+
+/* Landing: both hands typed out in characters. Cells inside the real hand go on a second canvas above the wordmark,
+   so the hand still sits in front of the text. A few cells flicker, like a live terminal, unless motion is reduced. */
+export function asciiHands(bgCanvas, fgCanvas, { still = false } = {}) {
+  let src = null, mask = null, dmask = null, rect = null, G = null, timer = 0, dead = false, lit = [];
+  const [sc, sx] = sampler();
+  Promise.all([loadImg("assets/bg.jpg"), loadImg("assets/hand_phos.png"), loadImg("assets/dot_mask.png"), document.fonts ? document.fonts.load(`20px ${FONT}`).catch(() => 0) : 0])
+    .then(([a, b, c]) => { src = a; mask = b; dmask = c; draw(); }).catch(e => console.warn("ascii hands:", e));
+
+  const grab = (img, cols, rows, cw, ch, solid, filter = "none") => {
+    sc.width = cols; sc.height = rows; sx.clearRect(0, 0, cols, rows); sx.filter = filter;
+    if (solid) { sx.fillStyle = "#000"; sx.fillRect(0, 0, cols, rows); }
+    sx.imageSmoothingQuality = "high"; sx.drawImage(img, rect.x / cw, rect.y / ch, rect.w / cw, rect.h / ch);
+    return sx.getImageData(0, 0, cols, rows).data;
+  };
+  function draw() {
+    if (dead || !src || !rect) return;
+    const W = bgCanvas.clientWidth, H = bgCanvas.clientHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+    const [cw, ch, fs] = cellSize(W), cols = Math.ceil(W / cw), rows = Math.ceil(H / ch);
+    const L = grab(src, cols, rows, cw, ch, true), M = grab(mask, cols, rows, cw, ch, false);
+    const Lb = grab(src, cols, rows, cw, ch, true, "blur(1.5px)"), Dm = grab(dmask, cols, rows, cw, ch, true);
+    G = { cols, cw, ch, fs, t: new Float32Array(cols * rows), fg: new Uint8Array(cols * rows), dot: new Uint8Array(cols * rows) };
+    const lum = new Float32Array(cols * rows);
+    const Y = (D, i) => (0.2126 * D[i * 4] + 0.7152 * D[i * 4 + 1] + 0.0722 * D[i * 4 + 2]) / 255;
+    for (let i = 0; i < lum.length; i++) lum[i] = Y(L, i);
+    const inside = i => { const x = (i % cols + 0.5) * cw, y = (Math.floor(i / cols) + 0.5) * ch; return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h; };
+    const sorted = Float32Array.from(lum.filter((_, i) => inside(i))).sort(), q = f => sorted[Math.min(sorted.length - 1, Math.floor(f * sorted.length))] || 0;
+    const dotHalo = i => ((i % cols + 0.5) * cw - rect.x) / rect.w < 0.482;
+    const lo = q(0.35), hi = Math.max(lo + 0.05, q(0.995));      // stretch the picture's own range so the hands read clearly
+    const db = Float32Array.from(lum.map((_, i) => Dm[i * 4] > 128 ? Y(Lb, i) : -1)).filter(v => v >= 0).sort();
+    const dlo = db[Math.floor(db.length * 0.05)] || 0, dhi = Math.max(dlo + 0.02, db[Math.floor(db.length * 0.98)] || 1);
+    for (let i = 0; i < lum.length; i++) {
+      G.fg[i] = M[i * 4 + 3] > 128 ? 1 : 0;
+      const dm = G.fg[i] ? 0 : Dm[i * 4];
+      G.dot[i] = dm > 60 ? (dm > 190 ? 2 : 1) : 0;                       // 2 inside the outline, 1 on its edge
+      const t = !inside(i) ? 0
+        : G.dot[i] ? ((i % cols) % 2 ? 0 : 0.45 + 0.55 * Math.max(0, Math.min(1, (Y(Lb, i) - dlo) / (dhi - dlo))))   // every other column: a square lattice
+        : dotHalo(i) ? 0 : Math.pow(Math.max(0, Math.min(1, (lum[i] - lo) / (hi - lo))), 0.75);
+      G.t[i] = t < 0.06 ? 0 : t;
+    }
+    for (const cv of [bgCanvas, fgCanvas]) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    G.b = bgCanvas.getContext("2d"); G.f = fgCanvas.getContext("2d");
+    for (const x of [G.b, G.f]) { x.setTransform(dpr, 0, 0, dpr, 0, 0); x.font = `${fs}px ${FONT}`; x.textBaseline = "top"; }
+    G.b.fillStyle = VOID; G.b.fillRect(0, 0, W, H); G.f.clearRect(0, 0, W, H);
+    for (let i = 0; i < G.t.length; i++) cell(i, 0, false);
+    lit = [];
+  }
+  function cell(i, jit, wipe) {
+    const t = Math.max(0, Math.min(1, G.t[i] + jit)), x = (i % G.cols) * G.cw, y = Math.floor(i / G.cols) * G.ch, fg = G.fg[i];
+    const c = fg ? G.f : G.b;
+    if (fg || wipe) { c.fillStyle = VOID; c.fillRect(x, y, G.cw, G.ch); }   // hand cells are solid so the wordmark stays behind
+    if (t < 0.035) return;
+    c.fillStyle = phosphor(0.35 + 0.65 * t);
+    c.fillText(G.dot[i] ? (G.dot[i] === 2 ? "o" : ".") : glyph(t), x, y - (G.fs - G.ch) / 2);
+  }
+  if (!still) timer = setInterval(() => {
+    if (!G || document.hidden) return;
+    for (const i of lit) cell(i, 0, true);
+    lit = [];
+    const n = Math.max(8, Math.round(G.t.length * 0.003));
+    for (let k = 0; k < n; k++) { const i = (Math.random() * G.t.length) | 0; if (G.t[i] > 0.08) { lit.push(i); cell(i, (Math.random() - 0.4) * 0.25, true); } }
+  }, 110);
+  return { place(r) { rect = r; draw(); }, destroy() { dead = true; clearInterval(timer); } };
+}
+
+/* 3D viewer: redraw what the WebGL canvas shows as coloured characters on an overlay canvas. */
+export function asciiOverlay(glCanvas, ov) {
+  const [sc, sx] = sampler();
+  return function render(bg) {
+    const W = glCanvas.clientWidth, H = glCanvas.clientHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+    const [cw, ch, fs] = cellSize(W), cols = Math.ceil(W / cw), rows = Math.ceil(H / ch);
+    sc.width = cols; sc.height = rows; sx.imageSmoothingQuality = "high"; sx.drawImage(glCanvas, 0, 0, cols, rows);
+    const d = sx.getImageData(0, 0, cols, rows).data;
+    if (ov.width !== Math.round(W * dpr) || ov.height !== Math.round(H * dpr)) { ov.width = Math.round(W * dpr); ov.height = Math.round(H * dpr); }
+    const c = ov.getContext("2d"); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const B = bg.map(v => v * 255), bl = (0.2126 * B[0] + 0.7152 * B[1] + 0.0722 * B[2]) / 255;
+    c.fillStyle = `rgb(${B.join(",")})`; c.fillRect(0, 0, W, H);
+    c.font = `${fs}px ${FONT}`; c.textBaseline = "top";
+    for (let i = 0; i < cols * rows; i++) {
+      const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], l = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+      const t = Math.min(1, Math.abs(l - bl) * 1.6); if (t < 0.04) continue;
+      const k = bl < 0.5 ? 1 / Math.max(0.35, Math.max(r, g, b) / 255) : 1;     // on dark backgrounds, lift dim colours so the characters read
+      c.fillStyle = `rgb(${Math.min(255, r * k) | 0},${Math.min(255, g * k) | 0},${Math.min(255, b * k) | 0})`;
+      c.fillText(glyph(t), (i % cols) * cw, Math.floor(i / cols) * ch - (fs - ch) / 2);
+    }
+  };
+}

@@ -77,7 +77,7 @@ async function supabaseBackend(fb) {
     return data.signedUrl;
   }
   return {
-    demo: false,
+    demo: false, canUpload: true,
     user: () => fb ? fb.user() : userOf(session),
     onAuth(cb) { if (fb) fb.onAuth(cb); else sb.auth.onAuthStateChange((_e, s) => { session = s; cb(userOf(s)); }); },
     async signIn() {
@@ -163,11 +163,7 @@ const SAMPLE_METRICS = { psnr_core: 27.66, splats: 20594, poses: "363 / 378 fram
 /* ---------------- demo ---------------- */
 function demoBackend(fb) {
   const now = Date.now();
-  const scans = [{
-    id: "sample-mouse", title: "Desk mouse", status: "done", created_at: new Date(now - 86400e3).toISOString(),
-    ply_path: "sample/mouse.ply", thumb_path: "sample/mouse.jpg", ply_bytes: 9747068, video_bytes: 0, flip: false,
-    metrics: SAMPLE_METRICS, settings: { quality: "balanced", subject: "auto" },
-  }];
+  const scans = [];                       // no sample scan: everyone starts with an empty list
   let user = null, cb = () => {};
   const SIM = [["uploaded", 3000], ["queued", 4000], ["running", 9000], ["fetching", 3000]];
   const own = {
@@ -177,13 +173,15 @@ function demoBackend(fb) {
     async signOut() { user = null; cb(null); },
   };
   return {
-    demo: !fb, demoData: !!fb,              // with Firebase: a real Google account, sample scans
+    demo: !fb, demoData: !!fb,              // with Firebase: a real Google account, nothing stored yet
+    canUpload: false,                       // no scan storage connected: uploads stay off rather than faking a result
     ...(fb ? { user: fb.user, onAuth: fb.onAuth, signIn: fb.signIn, signOut: fb.signOut } : own),
     async list() { return scans.map(s => ({ ...s })); },
     async get(id) { const s = scans.find(x => x.id === id); return s ? { ...s } : null; },
     thumbUrl: async s => s.thumb_path || "",
     plyUrl: async (s, key) => variantPath(s, key),
-    async create({ title, settings, file, onProgress }) {
+    async create() { throw new Error("Uploads are off until scan storage is connected."); },
+    async createSimulated({ title, settings, file, onProgress }) {
       const id = "demo-" + Math.random().toString(36).slice(2, 8);
       const s = { id, title, settings, status: "uploading", created_at: new Date().toISOString(), video_bytes: file.size, metrics: null };
       scans.unshift(s);

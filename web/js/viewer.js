@@ -1,12 +1,13 @@
 // Interactive splat view: orbit / pan / zoom with mouse and touch. Two views can share one camera state (compare mode):
 // pass the same `state` object to both and every move redraws both.
 import { M4, parsePly, Splats } from "./splat.js?v=20261210";
+import { asciiOverlay } from "./ascii.js?v=20261210";
 
 const FOV = 50 * Math.PI / 180;
 export const BGS = [["Black", [0, 0, 0]], ["Gray", [0.16, 0.16, 0.17]], ["White", [1, 1, 1]]];
 
 export function newState(flip = false) {
-  return { yaw: 0.6, pitch: 0.2, dist: 2.6, panX: 0, panY: 0, spin: false, spinA: 0, flip, points: false, size: 1, bg: 0, v: 1 };
+  return { yaw: 0.6, pitch: 0.2, dist: 2.6, panX: 0, panY: 0, spin: false, spinA: 0, flip, points: false, ascii: false, size: 1, bg: 0, v: 1 };
 }
 
 export async function fetchPly(url, onProgress) {
@@ -23,6 +24,8 @@ export async function openViewer(canvas, url, { onProgress, flip = false, state 
   const D = await fetchPly(url, onProgress);
   const R = new Splats(canvas); R.load(D);
   const S = state || newState(flip);
+  const ov = document.createElement("canvas"); ov.className = "ascii-ov"; ov.setAttribute("aria-hidden", "true"); ov.hidden = true; canvas.after(ov);
+  const ascii = asciiOverlay(canvas, ov);
   let seen = 0, alive = true;
   const bump = () => { S.v++; };
   const reset = () => { Object.assign(S, { yaw: 0.6, pitch: 0.2, dist: 2.6, panX: 0, panY: 0, spinA: 0 }); bump(); };
@@ -41,6 +44,8 @@ export async function openViewer(canvas, url, { onProgress, flip = false, state 
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; need = true; }
     if (!need && !R.dirty) return; seen = S.v; R.dirty = false;
     R.draw(mv(), M4.persp(FOV, w / h, 0.02, 200), w, h, 0.5 * h / Math.tan(FOV / 2), S.size, S.points, BGS[S.bg][1]);
+    ov.hidden = !S.ascii; canvas.style.opacity = S.ascii ? "0" : "";
+    if (S.ascii) ascii(BGS[S.bg][1]);
   };
   requestAnimationFrame(frame);
 
@@ -65,10 +70,10 @@ export async function openViewer(canvas, url, { onProgress, flip = false, state 
   if (wheel) on("wheel", e => { e.preventDefault(); S.dist = Math.max(0.3, Math.min(30, S.dist * Math.exp(e.deltaY * 0.001))); bump(); }, { passive: false });
 
   return {
-    splats: D.n, hasSH: D.hasSH, state: S, reset,
+    splats: D.n, hasSH: D.hasSH, state: S, reset, asciiCanvas: ov,
     toggle(k) { S[k] = !S[k]; bump(); return S[k]; },
     set(k, v) { S[k] = v; bump(); },
     refresh: bump,
-    destroy() { alive = false; if (R.worker) R.worker.terminate(); const ext = R.gl.getExtension("WEBGL_lose_context"); ext && ext.loseContext(); },
+    destroy() { alive = false; ov.remove(); if (R.worker) R.worker.terminate(); const ext = R.gl.getExtension("WEBGL_lose_context"); ext && ext.loseContext(); },
   };
 }

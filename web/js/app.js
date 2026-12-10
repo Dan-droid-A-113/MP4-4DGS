@@ -25,7 +25,7 @@ const working = s => !["done", "failed"].includes(s.status);
 const dotOf = s => s.status === "done" ? "ok" : s.status === "failed" ? "bad" : "run";
 function setNav(name) { document.querySelectorAll("[data-nav]").forEach(a => a.dataset.nav === name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")); }
 function paintUser(u) {
-  $("#top").hidden = !u; $("#demopill").hidden = !(api.demo || api.demoData); $("#demopill").lastChild.textContent = api.demo ? "Demo mode" : "Sample scans";
+  $("#top").hidden = !u; $("#demopill").hidden = !(api.demo || api.demoData); $("#demopill").lastChild.textContent = api.demo ? "Demo mode" : "Uploads off";
   const img = $("#navAvatar"); $("#navName").textContent = u ? u.name : "";
   if (u && u.avatar) { img.src = u.avatar; img.hidden = false; } else img.hidden = true;
 }
@@ -115,7 +115,9 @@ async function scans() {
     ${all.length ? `
       ${inprog.length ? `<h2 class="group">In progress</h2><div class="files" id="g1"></div>` : ""}
       ${rest.length ? `<h2 class="group">On file</h2><div class="files" id="g2"></div>` : ""}`
-      : panel("No subjects on file", `<div class="empty"><p>Film one slow loop, 10 to 60 seconds, around an object or a person. Then upload it here.</p><a class="btn primary" href="#/upload">Start a scan</a></div>`)}
+      : panel("No subjects on file", api.canUpload === false
+        ? `<div class="empty"><p>Nothing here yet. Uploads open once scan storage is connected; until then you can look through every setting on the New scan page.</p><a class="btn" href="#/upload">See the settings</a></div>`
+        : `<div class="empty"><p>Film one slow loop, 10 to 60 seconds, around an object or a person. Then upload it here.</p><a class="btn primary" href="#/upload">Start a scan</a></div>`)}
   </div>`;
   for (const [gid, list] of [["#g1", inprog], ["#g2", rest]]) { const g = $(gid); if (g) for (const s of list) g.append(await card(s)); }
   if (inprog.length) poll = setInterval(async () => {
@@ -280,6 +282,40 @@ async function upload() {
   </div>`;
   let file = null, dur = 0, cmdOk = true, kind = "object";
   const setVal = (k, v) => { P.values[k] = v; refresh(); };
+  // segmented meter: drag it, click it, or use the arrow keys; the box beside it takes an exact number.
+  // Wide ranges (frames, steps, splats) move on a log scale so the small values are not crammed into one block.
+  const PRESET = { frames: t => t.frames, steps: t => t.steps, max_splats: t => parseInt(t.splats) * 1000 };
+  function meter(f, inp) {
+    const N = 24, log = f.min > 0 && f.max / f.min >= 20;
+    const toT = x => Math.max(0, Math.min(1, log ? Math.log(x / f.min) / Math.log(f.max / f.min) : (x - f.min) / (f.max - f.min)));
+    const fromT = t => {
+      let x = log ? f.min * Math.pow(f.max / f.min, t) : f.min + t * (f.max - f.min);
+      if (f.step) x = +(Math.round(x / f.step) * f.step).toFixed(4);
+      else { const q = Math.pow(10, Math.max(0, Math.floor(Math.log10(Math.max(1, x))) - 1)); x = Math.round(x / q) * q; }
+      return Math.min(f.max, Math.max(f.min, x));
+    };
+    const preset = () => { const t = TIERS.find(t => t.id === quality()) || TIERS[1]; return PRESET[f.key] ? PRESET[f.key](t) : (f.default === "" || f.default == null ? null : +f.default); };
+    const bar = el("div", { class: "meter", role: "slider", tabindex: "0", "aria-label": f.label, "aria-valuemin": f.min, "aria-valuemax": f.max });
+    const paint = () => {
+      const raw = P.values[f.key], empty = raw === "" || raw == null, val = empty ? preset() : +raw, on = val == null ? 0 : Math.max(1, Math.round(toT(val) * N));
+      bar.innerHTML = Array.from({ length: N }, (_, i) => `<i${i < on ? ' class="on"' : ""}></i>`).join("");
+      bar.classList.toggle("pre", empty);
+      bar.setAttribute("aria-valuenow", val ?? f.min); bar.setAttribute("aria-valuetext", empty ? `preset${val != null ? ", " + val : ""}` : String(val));
+    };
+    const set = x => { P.values[f.key] = String(x); inp.value = x; paint(); light(); };
+    const cur = () => { const raw = P.values[f.key]; return raw === "" || raw == null ? (preset() ?? f.min) : +raw; };
+    const at = e => { const r = bar.getBoundingClientRect(); set(fromT((e.clientX - r.left) / r.width)); };
+    bar.addEventListener("pointerdown", e => { bar.setPointerCapture(e.pointerId); bar.focus(); at(e); });
+    bar.addEventListener("pointermove", e => { if (bar.hasPointerCapture(e.pointerId)) at(e); });
+    bar.addEventListener("keydown", e => {
+      const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 4, PageDown: -4 }[e.key];
+      if (d) { e.preventDefault(); const t = toT(cur()), n = fromT(Math.max(0, Math.min(1, t + d / N))); set(n === cur() ? fromT(Math.max(0, Math.min(1, t + 2 * d / N))) : n); }
+      else if (e.key === "Home" || e.key === "End") { e.preventDefault(); set(e.key === "Home" ? f.min : f.max); }
+    });
+    inp.oninput = e => { P.values[f.key] = e.target.value; paint(); light(); };
+    paint();
+    return bar;
+  }
   function control(f) {
     const v = P.values[f.key];
     if (f.type === "toggle") return el("button", { class: "sw", type: "button", role: "switch", "aria-checked": String(!!v), "aria-label": f.label, disabled: !!f.locked, onclick: () => setVal(f.key, !P.values[f.key]) }, el("span", {}, v ? "On" : "Off"));
@@ -288,13 +324,9 @@ async function upload() {
       return el("select", { "aria-label": f.label, onchange: e => setVal(f.key, e.target.value) }, f.options.map(o => el("option", { value: o, selected: String(v) === String(o) }, o === "" ? "none" : o)));
     }
     if (f.type === "number") {
-      const inp = el("input", { type: "number", value: v, min: f.min, max: f.max, step: f.step || (f.int ? 1 : "any"), placeholder: f.placeholder || "preset", "aria-label": f.label, oninput: e => { P.values[f.key] = e.target.value; light(); } });
-      if (f.step && f.min != null && f.max != null && f.max - f.min <= 1.01) {
-        const rg = el("input", { type: "range", min: f.min, max: f.max, step: f.step, value: v === "" ? defOf(f) : v, "aria-label": f.label + " slider", oninput: e => { P.values[f.key] = e.target.value; inp.value = e.target.value; light(); } });
-        inp.addEventListener("input", () => { rg.value = inp.value; });
-        return el("div", { class: "rng" }, rg, inp);
-      }
-      return inp;
+      const inp = el("input", { type: "number", value: v, min: f.min, max: f.max, step: f.step || (f.int ? 1 : "any"), placeholder: f.placeholder || "preset", "aria-label": f.label + " value" });
+      if (f.min == null || f.max == null) { inp.oninput = e => { P.values[f.key] = e.target.value; light(); }; return inp; }
+      return el("div", { class: "rng" }, meter(f, inp), inp);
     }
     return el("input", { type: "text", value: v, placeholder: f.placeholder || "", spellcheck: "false", "aria-label": f.label, oninput: e => { P.values[f.key] = e.target.value; light(); } });
   }
@@ -349,10 +381,11 @@ async function upload() {
     let flags = []; try { flags = buildFlags(v); cmdOk = true; $("#cmderr").hidden = true; } catch (e) { cmdOk = false; $("#cmderr").hidden = false; $("#cmderr").textContent = e.message; }
     if (!flags.includes("--rgb-arm")) flags.push("--rgb-arm");
     $("#cmd").textContent = ["python tools/run_pipeline.py", file ? `"${file.name}"` : "<video>", ...flags].join(" ");
-    const ready = !!file && cmdOk;
+    const ready = !!file && cmdOk && api.canUpload !== false;
+    if (api.canUpload === false) $("#runnote").textContent = "Uploads are off until scan storage is connected. Every setting can still be tried.";
     $("#start").disabled = !ready;
     $("#sheetTag").className = "p-tag " + (ready ? "ok" : "");
-    $("#sheetTag").innerHTML = `<i class="led"></i>${ready ? "Ready" : file ? "Check settings" : "Not ready"}`;
+    $("#sheetTag").innerHTML = `<i class="led"></i>${ready ? "Ready" : api.canUpload === false ? "Uploads off" : file ? "Check settings" : "Not ready"}`;
     const n = fields().filter(isMod).filter(f => !["quality", "quick", "target", "instances"].includes(f.key)).length;
     $("#advTag").textContent = `25 options · ${n ? n + " changed" : "defaults"}`;
   }
@@ -451,6 +484,7 @@ async function scan(id) {
       <button class="b" data-t="spin" aria-pressed="false" title="Turntable">Spin</button>
       <button class="b" data-t="flip" aria-pressed="false" title="Flip the up axis if the model loads upside down">Flip up</button>
       <button class="b" data-t="points" aria-pressed="false" title="Show every splat as a dot">Points</button>
+      <button class="b" data-t="ascii" aria-pressed="false" title="Draw the model as text characters">ASCII</button>
     </div>
     <div class="grp"><span class="vtitle" style="max-width:none">Size</span><input type="range" id="size" min="0.3" max="2.5" step="0.05" value="1" aria-label="Splat size"><button class="b" id="bg" title="Background">Black</button></div>
     <div class="grp">
@@ -496,7 +530,7 @@ async function scan(id) {
   $("#bg").onclick = () => { state.bg = (state.bg + 1) % BGS.length; state.v++; $("#bg").textContent = BGS[state.bg][0]; $("#stage").style.background = `rgb(${BGS[state.bg][1].map(c => Math.round(c * 255)).join(",")})`; };
   $("#reset").onclick = () => { Object.assign(state, { yaw: 0.6, pitch: 0.2, dist: 2.6, panX: 0, panY: 0, spinA: 0, size: 1 }); $("#size").value = 1; state.v++; };
   $("#shot").onclick = () => {
-    const cvs = [...view.querySelectorAll("#stage .pane:not([hidden]) canvas")]; if (!cvs.length) return;
+    const cvs = [...view.querySelectorAll(`#stage .pane:not([hidden]) canvas${state.ascii ? ".ascii-ov" : ":not(.ascii-ov)"}`)]; if (!cvs.length) return;
     const out = document.createElement("canvas"); out.width = cvs.reduce((t, c) => t + c.width, 0); out.height = Math.max(...cvs.map(c => c.height));
     const g = out.getContext("2d"); let x = 0; for (const c of cvs) { g.drawImage(c, x, 0); x += c.width; }
     out.toBlob(b => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `majja3d-${(s.title || "scan").replace(/[^\w-]+/g, "_")}.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }, "image/png");
