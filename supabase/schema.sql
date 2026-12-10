@@ -30,6 +30,9 @@ create index if not exists scans_user_created on public.scans (user_id, created_
 create index if not exists scans_status on public.scans (status);
 
 alter table public.scans enable row level security;
+-- the Data API does not expose new tables by itself on this project: grant the row-level-secured table explicitly
+grant select, insert, update, delete on public.scans to anon, authenticated;
+grant all on public.scans to service_role;
 
 -- the signed-in Firebase user, or null for a visitor without a token
 create or replace function public.me() returns text language sql stable as $$ select nullif(auth.jwt() ->> 'sub', '') $$;

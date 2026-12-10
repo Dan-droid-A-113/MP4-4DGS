@@ -1,8 +1,8 @@
 // Fill these in from Supabase -> Project Settings -> API. The anon key is meant to be public:
 // every table and file is protected by row-level security, so a visitor can only ever reach their own scans.
 // Leave both empty to run the site in demo mode (no sign-in, one sample scan, uploads are simulated).
-export const SUPABASE_URL = "";
-export const SUPABASE_ANON_KEY = "";
+export const SUPABASE_URL = "https://vrhipporcsdmqscebhhj.supabase.co";
+export const SUPABASE_ANON_KEY = "sb_publishable_fe8YvSGFl8SDmWQM6WaGiA_asjEGYih";   // publishable key: safe in the browser
 
 // Firebase project "majja3d": Google sign-in. These values identify the project and are meant to be public;
 // only sign-ins from the domains authorised in the Firebase console (this site, localhost, 127.0.0.1) work.
