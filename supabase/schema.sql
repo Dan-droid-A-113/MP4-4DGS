@@ -1,11 +1,16 @@
 -- majja3d hosted app: run once in Supabase -> SQL Editor -> New query -> Run.
+-- Sign-in is Firebase Auth (Google). Supabase accepts the Firebase ID token once the Firebase project
+-- (majja3d) is added under Authentication -> Sign In / Providers -> Third-party Auth -> Firebase.
+-- A Firebase user's id is the token's "sub" (text, not a uuid). Firebase tokens carry no "role" claim,
+-- so requests arrive as the anon role: the policies below admit anon and authenticated, and match on sub.
+-- Supabase rejects tokens from any Firebase project that is not registered, so sub can be trusted.
 -- One table (public.scans) and two private buckets. Row-level security means a signed-in user can only
 -- see, add and delete their own scans and files. Only the worker (service-role key, in GitHub secrets)
 -- can move a scan through the processing states or attach results.
 
 create table if not exists public.scans (
   id          uuid primary key default gen_random_uuid(),
-  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  user_id     text not null default (auth.jwt() ->> 'sub'),  -- Firebase user id
   title       text not null default 'Untitled scan' check (char_length(title) <= 80),
   settings    jsonb not null default '{}'::jsonb,         -- {"subject": "auto"|"person", "quality": "quick"|"balanced"|"high"}
   status      text not null default 'uploading'
@@ -26,14 +31,17 @@ create index if not exists scans_status on public.scans (status);
 
 alter table public.scans enable row level security;
 
+-- the signed-in Firebase user, or null for a visitor without a token
+create or replace function public.me() returns text language sql stable as $$ select nullif(auth.jwt() ->> 'sub', '') $$;
+
 drop policy if exists "own scans: read" on public.scans;
 drop policy if exists "own scans: add" on public.scans;
 drop policy if exists "own scans: change" on public.scans;
 drop policy if exists "own scans: delete" on public.scans;
-create policy "own scans: read"   on public.scans for select to authenticated using (user_id = auth.uid());
-create policy "own scans: add"    on public.scans for insert to authenticated with check (user_id = auth.uid() and status = 'uploading');
-create policy "own scans: change" on public.scans for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "own scans: delete" on public.scans for delete to authenticated using (user_id = auth.uid());
+create policy "own scans: read"   on public.scans for select to anon, authenticated using (user_id = public.me());
+create policy "own scans: add"    on public.scans for insert to anon, authenticated with check (user_id = public.me() and status = 'uploading');
+create policy "own scans: change" on public.scans for update to anon, authenticated using (user_id = public.me()) with check (user_id = public.me());
+create policy "own scans: delete" on public.scans for delete to anon, authenticated using (user_id = public.me());
 
 -- Users may only rename a scan, mark their own upload finished, or ask for a failed scan to be retried.
 -- Everything else (results, metrics, processing states) is written by the worker with the service role.
@@ -72,14 +80,14 @@ drop policy if exists "own videos: read" on storage.objects;
 drop policy if exists "own videos: delete" on storage.objects;
 drop policy if exists "own scan files: read" on storage.objects;
 drop policy if exists "own scan files: delete" on storage.objects;
-create policy "own videos: upload" on storage.objects for insert to authenticated
-  with check (bucket_id = 'videos' and (storage.foldername(name))[1] = auth.uid()::text);
-create policy "own videos: read" on storage.objects for select to authenticated
-  using (bucket_id = 'videos' and (storage.foldername(name))[1] = auth.uid()::text);
-create policy "own videos: delete" on storage.objects for delete to authenticated
-  using (bucket_id = 'videos' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "own videos: upload" on storage.objects for insert to anon, authenticated
+  with check (bucket_id = 'videos' and (storage.foldername(name))[1] = public.me());
+create policy "own videos: read" on storage.objects for select to anon, authenticated
+  using (bucket_id = 'videos' and (storage.foldername(name))[1] = public.me());
+create policy "own videos: delete" on storage.objects for delete to anon, authenticated
+  using (bucket_id = 'videos' and (storage.foldername(name))[1] = public.me());
 -- scan results are written only by the worker; owners can read and delete them
-create policy "own scan files: read" on storage.objects for select to authenticated
-  using (bucket_id = 'scans' and (storage.foldername(name))[1] = auth.uid()::text);
-create policy "own scan files: delete" on storage.objects for delete to authenticated
-  using (bucket_id = 'scans' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "own scan files: read" on storage.objects for select to anon, authenticated
+  using (bucket_id = 'scans' and (storage.foldername(name))[1] = public.me());
+create policy "own scan files: delete" on storage.objects for delete to anon, authenticated
+  using (bucket_id = 'scans' and (storage.foldername(name))[1] = public.me());

@@ -1,4 +1,4 @@
-import { startFluid } from "./fluid.js";
+import { startFluid } from "./fluid.js?v=20261210";
 // Landing page: the phosphor hands with blue ink flowing between the fingertips, a scanner HUD, and a short dossier.
 
 const STEPS = [
@@ -96,25 +96,19 @@ export function renderHome(view, { signedIn, start, demo = false }) {
     ret.style.left = cx + "px"; ret.style.top = cy + "px";
     retC.textContent = `${String(Math.round(cx)).padStart(4, "0")} · ${String(Math.round(cy)).padStart(4, "0")}`;
   };
-  const tipUv = t => [(rect.x + t[0] * rect.w) / hero.clientWidth, 1 - (rect.y + t[1] * rect.h) / hero.clientHeight];
   const onResize = () => { place(); fit(); };
   addEventListener("resize", onResize); place();
 
   // fluid: blue ink that your pointer stirs, and a thin current flowing from the real fingertip to the dotted one
   let fluid = null, raf = 0, visible = true, last = performance.now(), ptr = null, io = null;
   const cv = view.querySelector(".hm-fluid"), roX = view.querySelector("#roX"), roY = view.querySelector("#roY"), roInk = view.querySelector("#roInk");
-  if (!still) { try { fluid = startFluid(cv, { gain: 1.35, dyeDiss: 4 }); } catch (e) { console.warn("fluid off:", e); fluid = null; } }
-  roInk.textContent = fluid ? "flowing" : still ? "paused" : "off";
+  if (!still) { try { fluid = startFluid(cv, { gain: 1.35 }); } catch (e) { console.warn("fluid off:", e); fluid = null; } }
+  roInk.textContent = fluid ? "follows pointer" : still ? "paused" : "off";
   if (fluid) {
     const loop = now => {
       if (!alive) return; raf = requestAnimationFrame(loop);
       if (!visible) { last = now; return; }
       const dt = (now - last) / 1000; last = now;
-      const [rx, ry] = tipUv(REAL_TIP), [dx, dy] = tipUv(DOT_TIP);
-      const t = now / 1000, ax = dx - rx, ay = (dy - ry) * hero.clientHeight / hero.clientWidth, al = Math.hypot(ax, ay) || 1;
-      const e = Math.min(dt * 60, 2);   // emit per unit time, not per frame
-      // ink only at the fingertip: a short, weak current that fades before it reaches the other hand
-      fluid.splat(rx - 0.002, ry + Math.sin(t * 1.7) * 0.003, ax / al * 5 * e, (ay / al * 5 + Math.sin(t * 2.3) * 2) * e, 0.016 * e);
       fluid.frame(dt);
     };
     raf = requestAnimationFrame(loop);
@@ -125,11 +119,11 @@ export function renderHome(view, { signedIn, start, demo = false }) {
     roX.textContent = String(Math.round(e.clientX - r.left)).padStart(4, "0"); roY.textContent = String(Math.round(e.clientY - r.top)).padStart(4, "0");
     if (!fluid) return;
     const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
-    if (ptr) { const vx = (x - ptr[0]) * 3000, vy = (y - ptr[1]) * 3000; if (Math.abs(vx) + Math.abs(vy) > 1) fluid.splat(x, y, vx, vy, 0); }   // the pointer stirs the ink, it adds none
+    if (ptr) { const vx = (x - ptr[0]) * 3000, vy = (y - ptr[1]) * 3000; if (Math.abs(vx) + Math.abs(vy) > 1) fluid.splat(x, y, vx, vy, 0.045); }   // ink comes only from the pointer
     ptr = [x, y];
   };
   const onDown = e => { if (!fluid || e.target.closest("a,button")) return; const r = hero.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
-    for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; fluid.splat(x, y, Math.cos(a) * 60, Math.sin(a) * 60, 0); } };
+    for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; fluid.splat(x, y, Math.cos(a) * 60, Math.sin(a) * 60, 0.08); } };
   addEventListener("pointermove", onMove, { passive: true }); hero.addEventListener("pointerdown", onDown);
   const stop = () => { cancelAnimationFrame(raf); io && io.disconnect(); fluid && fluid.destroy(); removeEventListener("pointermove", onMove); };
   return () => { alive = false; stop(); removeEventListener("resize", onResize); document.body.classList.remove("home-open"); };

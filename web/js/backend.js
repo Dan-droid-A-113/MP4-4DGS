@@ -1,7 +1,10 @@
 // Data layer. Two implementations with the same shape:
-//   supabase: Google sign-in, rows in public.scans, files in private buckets "videos" and "scans" (per-user folders)
-//   demo:     no account, one sample scan, uploads are simulated so the whole flow can be tried
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
+//   supabase: rows in public.scans, files in private buckets "videos" and "scans" (per-user folders)
+//   demo:     one sample scan, uploads are simulated so the whole flow can be tried
+// Sign-in is Firebase Auth (Google) whenever FIREBASE_CONFIG is filled in; Supabase then trusts the Firebase
+// ID token (Third-party Auth). Without Firebase, Supabase's own Google sign-in is used; without either, demo.
+import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261210";
+const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/13.5.0";
 
 export const STATUS = {
   uploading: { label: "Uploading", tone: "work", step: 0 },
@@ -15,20 +18,54 @@ export const STATUS = {
 export const STEPS = ["Upload", "In line", "GPU assigned", "Building the scan", "Saving", "Ready"];
 
 export async function makeBackend() {
-  if (SUPABASE_URL && SUPABASE_ANON_KEY) return supabaseBackend();
-  return demoBackend();
+  let fb = null;
+  if (FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey) {
+    try { fb = await firebaseAuth(); } catch (e) { console.warn("Firebase sign-in unavailable:", e); }
+  }
+  if (SUPABASE_URL && SUPABASE_ANON_KEY) return supabaseBackend(fb);
+  return demoBackend(fb);
+}
+
+/* ---------------- Firebase Auth (Google) ---------------- */
+async function firebaseAuth() {
+  const [{ initializeApp }, A] = await Promise.all([import(`${FIREBASE_SDK}/firebase-app.js`), import(`${FIREBASE_SDK}/firebase-auth.js`)]);
+  const auth = A.getAuth(initializeApp(FIREBASE_CONFIG));
+  await A.getRedirectResult(auth).catch(() => null);      // finishes a redirect sign-in, if one was used
+  await auth.authStateReady();
+  const userOf = u => u ? { id: u.uid, email: u.email || "", name: u.displayName || (u.email || "").split("@")[0], avatar: u.photoURL || "" } : null;
+  let cur = auth.currentUser; const subs = [];
+  A.onAuthStateChanged(auth, u => { const changed = (u && u.uid) !== (cur && cur.uid); cur = u; if (changed) subs.forEach(f => f(userOf(u))); });
+  return {
+    user: () => userOf(cur),
+    uid: () => cur && cur.uid,
+    token: () => cur ? cur.getIdToken() : Promise.resolve(null),
+    onAuth: f => subs.push(f),
+    async signIn() {                                       // true when signed in now, false when the page will redirect or was cancelled
+      const p = new A.GoogleAuthProvider(); p.setCustomParameters({ prompt: "select_account" });
+      try { await A.signInWithPopup(auth, p); return true; }
+      catch (e) {
+        if (/popup-closed-by-user|cancelled-popup-request/.test(e.code || "")) return false;
+        if (/popup-blocked|operation-not-supported/.test(e.code || "")) { await A.signInWithRedirect(auth, p); return false; }
+        throw new Error(e.code === "auth/unauthorized-domain" ? "Sign-in is not enabled for this address yet." : (e.message || "Sign-in failed."));
+      }
+    },
+    signOut: () => A.signOut(auth),
+  };
 }
 
 /* ---------------- Supabase ---------------- */
-async function supabaseBackend() {
+async function supabaseBackend(fb) {
   const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
-  const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, detectSessionInUrl: true, flowType: "pkce" } });
+  const sb = fb ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { accessToken: async () => (await fb.token()) || null })
+                : createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, detectSessionInUrl: true, flowType: "pkce" } });
   const userOf = s => s && s.user ? {
     id: s.user.id, email: s.user.email,
     name: s.user.user_metadata?.full_name || s.user.user_metadata?.name || (s.user.email || "").split("@")[0],
     avatar: s.user.user_metadata?.avatar_url || s.user.user_metadata?.picture || "",
   } : null;
-  let session = (await sb.auth.getSession()).data.session;
+  let session = fb ? null : (await sb.auth.getSession()).data.session;
+  const uidNow = () => fb ? fb.uid() : session.user.id;
+  const tokenNow = async () => fb ? await fb.token() : session.access_token;
   const urlCache = new Map();
   async function signed(bucket, path) {
     if (!path) return "";
@@ -41,13 +78,15 @@ async function supabaseBackend() {
   }
   return {
     demo: false,
-    user: () => userOf(session),
-    onAuth(cb) { sb.auth.onAuthStateChange((_e, s) => { session = s; cb(userOf(s)); }); },
+    user: () => fb ? fb.user() : userOf(session),
+    onAuth(cb) { if (fb) fb.onAuth(cb); else sb.auth.onAuthStateChange((_e, s) => { session = s; cb(userOf(s)); }); },
     async signIn() {
+      if (fb) return fb.signIn();
       const { error } = await sb.auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin + location.pathname } });
       if (error) throw error;
+      return false;
     },
-    async signOut() { await sb.auth.signOut(); session = null; },
+    async signOut() { if (fb) { urlCache.clear(); return fb.signOut(); } await sb.auth.signOut(); session = null; },
     async list() {
       const { data, error } = await sb.from("scans").select("*").order("created_at", { ascending: false });
       if (error) throw error;
@@ -61,12 +100,12 @@ async function supabaseBackend() {
     thumbUrl: s => signed("scans", s.thumb_path),
     plyUrl: (s, key) => signed("scans", variantPath(s, key)),
     async create({ title, settings, file, onProgress }) {
-      const uid = session.user.id, ext = (file.name.split(".").pop() || "mp4").toLowerCase().replace(/[^a-z0-9]/g, "") || "mp4";
+      const uid = uidNow(), ext = (file.name.split(".").pop() || "mp4").toLowerCase().replace(/[^a-z0-9]/g, "") || "mp4";
       const { data: row, error } = await sb.from("scans").insert({ title, settings, status: "uploading", video_bytes: file.size }).select().single();
       if (error) throw error;
       const path = `${uid}/${row.id}.${ext}`;
       try {
-        await xhrUpload(`${SUPABASE_URL}/storage/v1/object/videos/${path}`, file, session.access_token, onProgress);
+        await xhrUpload(`${SUPABASE_URL}/storage/v1/object/videos/${path}`, file, await tokenNow(), onProgress);
       } catch (e) {
         await sb.from("scans").delete().eq("id", row.id);
         throw e;
@@ -81,7 +120,7 @@ async function supabaseBackend() {
     },
     async rename(id, title) { const { error } = await sb.from("scans").update({ title }).eq("id", id); if (error) throw error; },
     async remove(s) {
-      const uid = session.user.id;
+      const uid = uidNow();
       const files = [s.video_path].filter(Boolean);
       const { data: inScan } = await sb.storage.from("scans").list(`${uid}/${s.id}`);
       if (files.length) await sb.storage.from("videos").remove(files);
@@ -122,7 +161,7 @@ export const hasVariant = (s, key) => !!(s.metrics && s.metrics.files ? s.metric
 const SAMPLE_METRICS = { psnr_core: 27.66, splats: 20594, poses: "363 / 378 frames", files: { alpha_clean: "sample/mouse.ply", alpha: "sample/mouse_alpha.ply" } };
 
 /* ---------------- demo ---------------- */
-function demoBackend() {
+function demoBackend(fb) {
   const now = Date.now();
   const scans = [{
     id: "sample-mouse", title: "Desk mouse", status: "done", created_at: new Date(now - 86400e3).toISOString(),
@@ -131,12 +170,15 @@ function demoBackend() {
   }];
   let user = null, cb = () => {};
   const SIM = [["uploaded", 3000], ["queued", 4000], ["running", 9000], ["fetching", 3000]];
-  return {
-    demo: true,
+  const own = {
     user: () => user,
     onAuth(f) { cb = f; },
-    async signIn() { user = { id: "demo", name: "Demo visitor", email: "Sign in is off in demo mode", avatar: "" }; cb(user); },
+    async signIn() { user = { id: "demo", name: "Demo visitor", email: "Sign in is off in demo mode", avatar: "" }; cb(user); return true; },
     async signOut() { user = null; cb(null); },
+  };
+  return {
+    demo: !fb, demoData: !!fb,              // with Firebase: a real Google account, sample scans
+    ...(fb ? { user: fb.user, onAuth: fb.onAuth, signIn: fb.signIn, signOut: fb.signOut } : own),
     async list() { return scans.map(s => ({ ...s })); },
     async get(id) { const s = scans.find(x => x.id === id); return s ? { ...s } : null; },
     thumbUrl: async s => s.thumb_path || "",

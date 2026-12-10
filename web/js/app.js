@@ -1,9 +1,9 @@
-import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js";
-import { openViewer, newState, BGS } from "./viewer.js";
-import { renderHome } from "./home.js";
-import { startFluid } from "./fluid.js";
-import { shrinkVideo } from "./shrink.js";
-import { LIMITS } from "./config.js";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261210";
+import { openViewer, newState, BGS } from "./viewer.js?v=20261210";
+import { renderHome } from "./home.js?v=20261210";
+import { startFluid } from "./fluid.js?v=20261210";
+import { shrinkVideo } from "./shrink.js?v=20261210";
+import { LIMITS } from "./config.js?v=20261210";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -25,7 +25,7 @@ const working = s => !["done", "failed"].includes(s.status);
 const dotOf = s => s.status === "done" ? "ok" : s.status === "failed" ? "bad" : "run";
 function setNav(name) { document.querySelectorAll("[data-nav]").forEach(a => a.dataset.nav === name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")); }
 function paintUser(u) {
-  $("#top").hidden = !u; $("#demopill").hidden = !api.demo;
+  $("#top").hidden = !u; $("#demopill").hidden = !(api.demo || api.demoData); $("#demopill").lastChild.textContent = api.demo ? "Demo mode" : "Sample scans";
   const img = $("#navAvatar"); $("#navName").textContent = u ? u.name : "";
   if (u && u.avatar) { img.src = u.avatar; img.hidden = false; } else img.hidden = true;
 }
@@ -96,7 +96,7 @@ function home(u) {
   $("#top").hidden = true;
   const go = async () => {
     if (u) { location.hash = "#/scans"; return; }
-    try { await api.signIn(); if (api.demo) { location.hash = "#/scans"; route(); } } catch (e) { toast(e.message || "Sign-in failed"); }
+    try { if (await api.signIn()) { location.hash = "#/scans"; route(); } } catch (e) { toast(e.message || "Sign-in failed"); }
   };
   stopHome = renderHome(view, { signedIn: !!u, start: go, demo: api.demo });
 }
@@ -121,7 +121,7 @@ async function scans() {
   if (inprog.length) poll = setInterval(async () => {
     const now = await api.list();
     if (now.map(x => x.id + x.status).join() !== all.map(x => x.id + x.status).join()) { clearInterval(poll); scans(); }
-  }, api.demo ? 1500 : 12000);
+  }, api.demo || api.demoData ? 1500 : 12000);
 }
 async function card(s) {
   const c = document.createElement("article"); c.className = "panel file";
@@ -444,6 +444,8 @@ async function scan(id) {
   <div class="vbar">
     <a class="grp brand" href="#/scans" title="Back to scans">${CUBE(18)}<span>MAJJA3D</span></a>
     <div class="grp"><span class="vtitle">${esc(s.title)}</span><select id="f0" aria-label="Model">${opts(first)}</select><select id="f1" aria-label="Compare with" hidden>${opts(second)}</select></div>
+    <div class="grp vmore-t"><button class="b" id="more" aria-expanded="false" aria-controls="vmore">More</button></div>
+    <div class="vmore" id="vmore">
     <div class="grp">
       <button class="b" id="cmp" aria-pressed="false" title="Show two versions side by side with one camera"${made.length < 2 ? " disabled" : ""}>Compare</button>
       <button class="b" data-t="spin" aria-pressed="false" title="Turntable">Spin</button>
@@ -457,10 +459,12 @@ async function scan(id) {
       <a class="b" id="dl" download>Download</a>
       <button class="b danger" id="del">Delete</button>
     </div>
+    </div>
   </div>
   <div id="vmsg"><div><b id="ldTitle">Loading</b><span id="ldText"></span><div id="ldBar">${blocks(0, 16)}</div></div></div>
   <div id="vhelp">Drag to orbit · right-drag or two fingers to pan · scroll or pinch to zoom</div>
   <div id="vinfo"></div>`;
+  $("#more").onclick = () => { const open = $("#vmore").classList.toggle("open"); $("#more").setAttribute("aria-expanded", String(open)); $("#more").textContent = open ? "Less" : "More"; };
   const state = newState(!!(s.flip ?? m.flip)), V = [null, null], cur = [first, second];
   viewers = V;
   let alive = true; const loop = () => { if (!alive || !document.body.classList.contains("viewer-open")) return; if (state.spin) { state.spinA += 0.006; state.v++; } requestAnimationFrame(loop); }; requestAnimationFrame(loop);
@@ -542,7 +546,7 @@ function workPage(s) {
   if (!failed) {
     const tick = () => { const e = $("#elapsed"); if (!e) return; const d = Math.max(0, (Date.now() - t0) / 1000); e.textContent = [d / 3600, d / 60 % 60, d % 60].map(x => String(Math.floor(x)).padStart(2, "0")).join(":"); };
     tick(); const tk = setInterval(() => { if (!$("#elapsed")) return clearInterval(tk); tick(); }, 1000);
-    poll = setInterval(async () => { const n = await api.get(s.id); if (!n || n.status !== s.status) { clearInterval(poll); route(); } }, api.demo ? 1000 : 10000);
+    poll = setInterval(async () => { const n = await api.get(s.id); if (!n || n.status !== s.status) { clearInterval(poll); route(); } }, api.demo || api.demoData ? 1000 : 10000);
   }
 }
 function waitText(st) {

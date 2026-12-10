@@ -4,6 +4,15 @@
 export const SUPABASE_URL = "";
 export const SUPABASE_ANON_KEY = "";
 
+// Firebase project "majja3d": Google sign-in. These values identify the project and are meant to be public;
+// only sign-ins from the domains authorised in the Firebase console (this site, localhost, 127.0.0.1) work.
+export const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBZSsygz16hKUc86WgTIo5fYMq8siTu93U",
+  authDomain: "majja3d.firebaseapp.com",
+  projectId: "majja3d",
+  appId: "1:88275885595:web:cdbc9552e25892c11b22be",
+};
+
 export const LIMITS = {
   maxUploadMB: 50,       // Supabase free plan: 50 MB per file. Bigger videos are shrunk in the browser first.
   storageMB: 1024,       // Supabase free plan: 1 GB for the whole project
