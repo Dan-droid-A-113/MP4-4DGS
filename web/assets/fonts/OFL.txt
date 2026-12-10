@@ -1,14 +1,8 @@
-The font in this folder is licensed under the SIL Open Font License 1.1 (https://openfontlicense.org):
+The fonts in this folder are licensed under the SIL Open Font License 1.1 (https://openfontlicense.org):
 - Doto: Copyright 2024 The Doto Project Authors (github.com/oliverlalan/Doto)
+- VT323: Copyright 2011, The VT323 Project Authors (peter.hull@oikoi.com)
+- Geist Mono: Copyright (c) 2023 Vercel, in collaboration with basement.studio (github.com/vercel/geist-font)
 
-Copyright 2024-2024 The Doto Project Authors (https://github.com/oliverlalan/Doto)
-
-This Font Software is licensed under the SIL Open Font License, Version 1.1.
-This license is copied below, and is also available with a FAQ at:
-http://scripts.sil.org/OFL
-
-
------------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----------------------------------------------------------
 

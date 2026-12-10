@@ -1,6 +1,7 @@
 import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js";
 import { openViewer, newState, BGS } from "./viewer.js";
 import { renderHome } from "./home.js";
+import { startFluid } from "./fluid.js";
 import { shrinkVideo } from "./shrink.js";
 import { LIMITS } from "./config.js";
 
@@ -10,8 +11,7 @@ const view = $("#view");
 let api, poll = 0, viewers = [], stopLoop = () => {}, stopHome = () => {};
 
 const CUBE = (w = 18) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4z"/><path d="M12 12l8.5-4.6M12 12L3.5 7.4M12 12v9.5"/></svg>`;
-const UPLOAD = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>';
-const GOOGLE = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
+const UPLOAD = '<svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>';
 
 /* ---------------- helpers ---------------- */
 function toast(t, ms = 3200) { const el = $("#toast"); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => el.hidden = true, ms); }
@@ -29,23 +29,67 @@ function paintUser(u) {
   const img = $("#navAvatar"); $("#navName").textContent = u ? u.name : "";
   if (u && u.avatar) { img.src = u.avatar; img.hidden = false; } else img.hidden = true;
 }
+/* dossier pieces (see DESIGN.md) */
+const code = s => { let h = 0; for (const c of String(s.id || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return ((s.title || "X").trim()[0] || "X").toUpperCase().replace(/[^A-Z0-9]/, "X") + "-" + String(h % 90 + 10); };
+const rowsHtml = rows => `<dl class="rows">${rows.filter(Boolean).map(([k, v, cls]) => `<div${cls ? ` class="${cls}"` : ""}><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
+const pips = (n, of = 3) => `<span class="pips" aria-label="${n} of ${of}">${Array.from({ length: of }, (_, i) => `<i class="${i < n ? "on" : ""}"></i>`).join("")}</span>`;
+const fidelity = psnr => !psnr ? 0 : psnr >= 30 ? 3 : psnr >= 26 ? 2 : 1;
+const blocks = (frac, n = 12) => { const lit = frac > 0 ? Math.max(1, Math.round(frac * n)) : 0; return `<span class="blocks" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(frac * 100)}">${Array.from({ length: n }, (_, i) => `<i class="${i < lit ? "on" : ""}"></i>`).join("")}</span>`; };
+const dmy = iso => new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).toUpperCase();
+const subjOf = s => s.settings?.subject === "person" ? "Person" : s.settings?.values?.instances === "all" ? "Two objects" : "Object";
+const qualOf = s => ({ quick: "Smoke test", fast: "Quick", balanced: "Standard", high: "High" })[s.settings?.quality || "balanced"] || s.settings?.quality;
+const runsOn = s => (s.kaggle_name || "").startsWith("modal:") ? "Modal GPU" : s.kaggle_name ? "Kaggle GPU" : "Cloud GPU";
+const panel = (title, body, { tag = "", cls = "", h = "h2" } = {}) => `<section class="panel ${cls}"><div class="p-hd"><${h}>${title}</${h}>${tag ? `<span class="p-tag">${tag}</span>` : ""}</div>${body}</section>`;
+
 function leaveViewer() { stopLoop(); for (const v of viewers) v && v.destroy(); viewers = []; document.body.classList.remove("viewer-open"); }
-$("#theme").onclick = () => { const t = document.documentElement.dataset.theme === "light" ? "dark" : "light"; document.documentElement.dataset.theme = t; try { localStorage.setItem("majja3d-theme", t); } catch (e) {} };
 
 /* ---------------- router ---------------- */
+let routed = 0;
 async function route() {
+  await render();
+  const t = view.querySelector("h1, .vtitle");
+  document.title = (t && !document.body.classList.contains("home-open") ? t.textContent.trim() + " · " : "") + "majja3d";
+  if (routed++) view.focus({ preventScroll: true });
+}
+async function render() {
   clearInterval(poll); leaveViewer(); stopHome(); stopHome = () => {}; window.scrollTo(0, 0);
   const u = api.user(); paintUser(u);
   const [, page, id] = (location.hash || (u ? "#/scans" : "#/home")).split("/");
+  bgFluid(!!u && page !== "home" && page !== "scan");
   if (!u || page === "home") return home(u);
   try {
     if (page === "upload") return await upload();
     if (page === "profile") return await profile();
     if (page === "scan" && id) return await scan(decodeURIComponent(id));
     return await scans();
-  } catch (e) { view.innerHTML = `<div class="wrap"><div class="empty"><h3>Something went wrong</h3><p>${esc(e.message || e)}</p></div></div>`; }
+  } catch (e) {
+    view.innerHTML = `<div class="wrap"><div class="empty"><h1>Something went wrong</h1><p>${esc(e.message || e)}</p><button class="btn" id="again">Try again</button></div></div>`;
+    $("#again").onclick = route;
+  }
 }
 addEventListener("hashchange", route);
+
+/* ---------------- fluid behind the app pages: the pointer stirs faint ink under the glass ---------------- */
+let bgf = null, bgRaf = 0, bgPtr = null;
+function bgFluid(on) {
+  if (!on || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (bgf) { cancelAnimationFrame(bgRaf); bgf.destroy(); bgf = null; const c = $("#bgfluid"); c && c.remove(); }
+    return;
+  }
+  if (bgf) return;
+  const cv = document.createElement("canvas"); cv.id = "bgfluid"; cv.setAttribute("aria-hidden", "true"); document.body.prepend(cv);
+  try { bgf = startFluid(cv); } catch (e) { bgf = null; }
+  if (!bgf) { cv.remove(); return; }
+  let last = performance.now();
+  const loop = now => { bgRaf = requestAnimationFrame(loop); if (document.hidden) { last = now; return; } bgf.frame((now - last) / 1000); last = now; };
+  bgRaf = requestAnimationFrame(loop);
+}
+addEventListener("pointermove", e => {
+  if (!bgf) { bgPtr = null; return; }
+  const x = e.clientX / innerWidth, y = 1 - e.clientY / innerHeight;
+  if (bgPtr) { const vx = (x - bgPtr[0]) * 2600, vy = (y - bgPtr[1]) * 2600; if (Math.abs(vx) + Math.abs(vy) > 1) bgf.splat(x, y, vx, vy, 0.035); }
+  bgPtr = [x, y];
+}, { passive: true });
 
 /* ---------------- landing (signed out, or #/home) ---------------- */
 function home(u) {
@@ -57,34 +101,21 @@ function home(u) {
   stopHome = renderHome(view, { signedIn: !!u, start: go, demo: api.demo });
 }
 
-/* ---------------- sign in ---------------- */
-function signin() {
-  view.innerHTML = `
-  <div class="wrap"><div class="signin">
-    <div class="brand" style="margin-bottom:24px">${CUBE(22)}majja3d</div>
-    <h1>Video in, 3D out.</h1>
-    <p class="lead">Film a short loop around an object or a person. majja3d finds the camera path, cuts the subject out of every frame and trains an alpha-aware Gaussian splat. Your scans are private to your account.</p>
-    <div class="card"><div class="bd">
-      ${api.demo ? `<button class="btn primary big" id="go">Try the demo</button><div class="note">Demo mode: no account, one sample scan, and uploads are simulated.</div>`
-        : `<button class="btn primary big" id="go"><span style="width:18px;height:18px;display:inline-flex">${GOOGLE}</span>Continue with Google</button><div class="note">Only your Google name, email and picture are used, to sign you in.</div>`}
-    </div></div>
-  </div></div>`;
-  $("#go").onclick = async () => { try { await api.signIn(); if (api.demo) { location.hash = "#/scans"; route(); } } catch (e) { toast(e.message || "Sign-in failed"); } };
-}
-
-/* ---------------- scans (like the laptop app's Jobs tab) ---------------- */
+/* ---------------- scans: subjects on file ---------------- */
 async function scans() {
   setNav("scans");
   const all = await api.list();
   const inprog = all.filter(working), rest = all.filter(s => !working(s));
   view.innerHTML = `
   <div class="wrap">
-    <h1>Scans</h1>
-    <p class="lead">Everything you have scanned, newest first. Only you can see these.</p>
+    <div class="page-hd">
+      <div><p class="eyebrow">Subjects on file · ${String(all.length).padStart(2, "0")}</p><h1>Scans</h1></div>
+      ${all.length ? `<a class="btn primary" href="#/upload">New scan</a>` : ""}
+    </div>
     ${all.length ? `
-      ${inprog.length ? `<h2 class="sec-h">In progress</h2><div class="jobs" id="g1"></div>` : ""}
-      ${rest.length ? `<h2 class="sec-h">${inprog.length ? "Finished" : ""}</h2><div class="jobs" id="g2"></div>` : ""}`
-      : `<div class="empty"><h3>No scans yet</h3><p>Upload a 10 to 30 second video that circles one object or person.</p><a class="btn primary" href="#/upload">New scan</a></div>`}
+      ${inprog.length ? `<h2 class="group">In progress</h2><div class="files" id="g1"></div>` : ""}
+      ${rest.length ? `<h2 class="group">On file</h2><div class="files" id="g2"></div>` : ""}`
+      : panel("No subjects on file", `<div class="empty"><p>Film one slow loop, 10 to 60 seconds, around an object or a person. Then upload it here.</p><a class="btn primary" href="#/upload">Start a scan</a></div>`)}
   </div>`;
   for (const [gid, list] of [["#g1", inprog], ["#g2", rest]]) { const g = $(gid); if (g) for (const s of list) g.append(await card(s)); }
   if (inprog.length) poll = setInterval(async () => {
@@ -93,33 +124,39 @@ async function scans() {
   }, api.demo ? 1500 : 12000);
 }
 async function card(s) {
-  const c = document.createElement("div"); c.className = "card job";
+  const c = document.createElement("article"); c.className = "panel file";
   const thumb = s.thumb_path ? await api.thumbUrl(s) : "";
   const m = s.metrics || {}, st = STATUS[s.status] || STATUS.failed, href = "#/scan/" + encodeURIComponent(s.id);
-  const kv = s.status === "done"
-    ? `<div class="kv"><div><small>splats</small><span>${m.splats ? Number(m.splats).toLocaleString() : "–"}</span></div><div><small>core PSNR</small><span>${m.psnr_core ? Number(m.psnr_core).toFixed(2) + " dB" : "–"}</span></div><div><small>views</small><span>${esc(m.poses ? String(m.poses).replace(" frames", "") : "–")}</span></div></div>`
-    : s.status === "failed" ? `<div class="sub" style="color:var(--red)">${esc(s.error || "The scan stopped.")}</div>`
-    : `<div class="bar"><i style="width:${Math.max(8, (st.step + 1) / STEPS.length * 100)}%"></i></div>`;
+  const f = fidelity(m.psnr_core);
+  const body = s.status === "done" ? rowsHtml([
+      ["Name", esc(s.title || "Untitled scan")],
+      ["Captured", esc(dmy(s.created_at))],
+      ["Splats", m.splats ? Number(m.splats).toLocaleString("en-US") : "–"],
+      ["Core PSNR", m.psnr_core ? Number(m.psnr_core).toFixed(2) + " dB" : "–"],
+      ["Fidelity", `<span title="From core PSNR: 30 dB and up is three, 26 dB and up is two">${pips(f)}</span>`],
+    ])
+    : s.status === "failed" ? rowsHtml([["Name", esc(s.title || "Untitled scan")], ["Started", esc(dmy(s.created_at))], ["Status", `<span class="bad">Stopped</span>`]]) + `<p class="file-err">${esc(s.error || "The scan stopped without a reason.")}</p>`
+    : rowsHtml([["Name", esc(s.title || "Untitled scan")], ["Started", esc(ago(s.created_at))], ["Stage", `${st.step + 1} of ${STEPS.length}`], ["Progress", blocks((st.step + 1) / STEPS.length, 10)]]);
   c.innerHTML = `
-    <a class="img" href="${href}">${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy">` : esc(st.label)}</a>
-    <div class="bd">
-      <h3><span class="dot ${dotOf(s)}"></span><span>${esc(s.title || "Untitled scan")}</span><span class="sp"></span><span class="pill">${esc(st.label)}</span></h3>
-      <div class="sub">${esc(ago(s.created_at))} · ${esc(s.settings?.subject === "person" ? "person" : "object")} · ${esc(s.settings?.quality || "balanced")}</div>
-      ${kv}
-      <div class="btns">${s.status === "done" ? `<a class="btn sm primary" href="${href}">View 3D</a>` : `<a class="btn sm" href="${href}">Details</a>`}<span class="sp"></span><button class="btn sm danger" data-del>Delete</button></div>
-    </div>`;
+    <div class="p-hd"><h3>Subject ${esc(code(s))}</h3><span class="p-tag ${s.status === "done" ? "ok" : s.status === "failed" ? "bad" : "run"}"><i class="led"></i>${esc(st.label)}</span></div>
+    <a class="file-img" href="${href}" aria-label="Open ${esc(s.title || "scan")}">${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy">` : `<span>${esc(st.label)}</span>`}</a>
+    ${body}
+    <div class="p-ft">${s.status === "done" ? `<a class="btn sm" href="${href}">View 3D</a>` : `<a class="btn sm" href="${href}">${s.status === "failed" ? "View details" : "View progress"}</a>`}<span class="sp"></span><button class="btn sm danger" data-del>Delete</button></div>`;
   c.querySelector("[data-del]").onclick = () => removeScan(s);
   return c;
 }
 
 /* ---------------- new scan (the laptop app's Pipeline tab, every option) ---------------- */
 const el = (t, a = {}, ...kids) => { const e = t === "svg" ? document.createElementNS("http://www.w3.org/2000/svg", "svg") : document.createElement(t); for (const [k, v] of Object.entries(a)) { if (k === "class") e.setAttribute("class", v); else if (k === "html") e.innerHTML = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v); } for (const c of kids.flat()) if (c != null) e.append(c.nodeType ? c : document.createTextNode(c)); return e; };
-const PRESETS = [
-  { name: "Smoke test", v: { quick: true }, d: "120 frames, 3,000 steps. Checks that everything runs." },
-  { name: "Object clip", v: { frames: 150, steps: 7000, eval: "strict" }, d: "The settings of our Objectron runs (E-011/E-012): 150 frames, 7,000 steps, strict evaluation." },
-  { name: "Pair of objects", v: { frames: 150, steps: 7000, eval: "strict", instances: "all" }, d: "Same as Object clip, merging every detection so both objects are cut out." },
-  { name: "Person", v: { target: "person" }, d: "Cuts out only the person (hands and hair included)." },
-  { name: "High quality", v: { quality: "high" }, d: "400 frames, 30,000 steps, 600k splat cap. Long." },
+const TIERS = [
+  { id: "fast", name: "Quick", frames: 150, steps: 7000, splats: "300k", time: "≈ 20 min", note: "Draft quality. Good for checking a clip." },
+  { id: "balanced", name: "Standard", frames: 400, steps: 15000, splats: "400k", time: "≈ 35 min", note: "Sharp enough for most objects.", rec: true },
+  { id: "high", name: "High", frames: 400, steps: 30000, splats: "600k", time: "≈ 60 min", note: "Twice the training. Best detail." },
+];
+const KINDS = [
+  { id: "object", name: "Object", note: "One thing on a table or the floor" },
+  { id: "person", name: "Person", note: "Hair, hands and clothes included" },
+  { id: "pair", name: "Two objects", note: "Keeps every detected object" },
 ];
 const P = { schema: null, values: {} };
 async function loadSchema() { if (!P.schema) { const r = await fetch("schema.json", { cache: "no-cache" }); if (!r.ok) throw new Error("Could not load the settings list."); P.schema = await r.json(); } return P.schema; }
@@ -180,52 +217,78 @@ async function upload() {
   await loadSchema(); resetValues();
   view.innerHTML = `
   <div class="wrap">
-    <h1>Video in, 3D out.</h1>
-    <p class="lead">Drop a video of an object or a person. majja3d finds the camera path, cuts the subject out of every frame and trains an alpha-aware Gaussian splat on a cloud GPU. Hover any <span class="info" style="vertical-align:-3px">i</span> to see what an option does and what we measured.</p>
+    <div class="page-hd">
+      <div><p class="eyebrow">New subject</p><h1>New scan</h1></div>
+      <p class="lead">Film one slow loop around an object or a person. Upload it here and the scan builds on a cloud GPU while you do something else.</p>
+    </div>
     <div class="grid">
       <div class="stack">
-        <label class="drop" id="drop">
-          <div id="dropBody">${UPLOAD}<h3>Drop a video here</h3><p>mp4, mov or webm. It is stored in your private space; only you can see it.</p><span class="btn">Choose file</span></div>
-          <input type="file" id="file" accept="video/*" hidden>
-        </label>
-        <div class="card"><div class="bd">
-          <div class="lbl" style="margin-top:0">Name</div>
-          <input type="text" id="title" maxlength="60" placeholder="e.g. Desk mouse">
-          <div class="lbl">Presets</div>
-          <div class="chips" id="presets"></div>
-        </div></div>
-        <div class="card"><div class="hd"><h2>Pipeline</h2><span class="sp"></span><span class="note" style="margin:0">Hover a step for what it does</span></div><div class="bd">
-          <div class="track" id="track"></div>
-        </div></div>
-        <div id="sections" class="stack"></div>
-      </div>
-      <div class="aside">
-        <div class="card">
-          <div class="hd"><h2>Run</h2><span class="sp"></span><button class="btn sm" id="resetAll">Reset all</button></div>
-          <div class="bd">
-            <dl class="sum" id="sum"></dl>
-            <div class="lbl">Command</div>
-            <pre class="cmd" id="cmd"></pre>
-            <div class="note" id="cmderr" hidden style="color:var(--red)"></div>
-            <div id="prog" hidden style="margin-top:14px"><div class="lbl" id="progLabel" style="margin-top:0">Uploading</div><div class="bar"><i id="progBar"></i></div></div>
-            <div style="margin-top:14px"><button class="btn primary big" id="start" disabled>Start scan</button></div>
-            <div class="note" id="runnote">Add a video to start.</div>
+        <section class="panel">
+          <div class="p-hd"><h2>01 · Video</h2><span class="p-tag" id="vidTag"><i class="led"></i>Waiting</span></div>
+          <label class="bay" id="drop">
+            <input type="file" id="file" accept="video/*" class="vh">
+            <span class="ret" aria-hidden="true"></span>
+            <div class="bay-body" id="dropBody">
+              ${UPLOAD}
+              <p class="bay-title"><span class="idle">Drop a video here</span><span class="drag">Release to load</span></p>
+              <p class="bay-note">mp4, mov or webm · 10 to 60 seconds works best · over ${LIMITS.maxUploadMB} MB is shrunk in your browser</p>
+              <span class="btn">Choose file</span>
+            </div>
+          </label>
+        </section>
+
+        <section class="panel">
+          <div class="p-hd"><h2>02 · Subject</h2></div>
+          <div class="pad">
+            <label class="fl" for="title">Name</label>
+            <input type="text" id="title" maxlength="60" placeholder="Desk mouse" autocomplete="off">
+            <p class="fl" id="kindLbl">What is in the video?</p>
+            <div class="choices three" role="radiogroup" aria-labelledby="kindLbl" id="kinds"></div>
+            <div id="whatWrap">
+              <label class="fl" for="what">Describe it <span class="opt">optional</span></label>
+              <input type="text" id="what" maxlength="80" placeholder="red mug" autocomplete="off">
+              <p class="help">Helps the detector find the right thing. Leave empty to pick the most prominent object.</p>
+            </div>
           </div>
-        </div>
+        </section>
+
+        <section class="panel">
+          <div class="p-hd"><h2>03 · Quality</h2><span class="p-tag">Estimates, plus any queue</span></div>
+          <div class="pad"><div class="choices three" role="radiogroup" aria-label="Quality" id="tiers"></div></div>
+        </section>
+
+        <details class="panel adv" id="adv">
+          <summary class="p-hd"><span>04 · Advanced settings</span><span class="p-tag" id="advTag">25 options · defaults</span><svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></summary>
+          <div class="pad adv-intro"><p class="help">Every pipeline option from the laptop app. The defaults worked on every clip we tried. Hover or tap <span class="info" aria-hidden="true">i</span> for what an option does and what we measured.</p><button class="btn sm" id="resetAll" type="button">Reset all</button></div>
+          <div id="sections"></div>
+          <div class="pad"><p class="fl">Command</p><pre class="cmd" id="cmd"></pre><p class="help bad" id="cmderr" hidden></p></div>
+        </details>
       </div>
+
+      <aside class="aside">
+        <section class="panel sheet">
+          <div class="p-hd"><h2>Run sheet</h2><span class="p-tag" id="sheetTag"><i class="led"></i>Not ready</span></div>
+          <dl class="rows" id="sum"></dl>
+          <div class="pad">
+            <div id="prog" hidden><p class="fl" id="progLabel">Uploading</p><div id="progBar"></div></div>
+            <button class="btn primary big" id="start" disabled>Start scan</button>
+            <p class="help" id="runnote">Add a video to start.</p>
+          </div>
+        </section>
+      </aside>
     </div>
   </div>`;
-  let file = null, cmdOk = true;
+  let file = null, dur = 0, cmdOk = true, kind = "object";
   const setVal = (k, v) => { P.values[k] = v; refresh(); };
   function control(f) {
     const v = P.values[f.key];
-    if (f.type === "toggle") return el("button", { class: "sw", type: "button", role: "switch", "aria-checked": String(!!v), "aria-label": f.label, disabled: !!f.locked, onclick: () => setVal(f.key, !P.values[f.key]) });
+    if (f.type === "toggle") return el("button", { class: "sw", type: "button", role: "switch", "aria-checked": String(!!v), "aria-label": f.label, disabled: !!f.locked, onclick: () => setVal(f.key, !P.values[f.key]) }, el("span", {}, v ? "On" : "Off"));
     if (f.type === "select") {
       if (f.options.length <= 3) return el("div", { class: "seg", role: "group", "aria-label": f.label }, f.options.map(o => el("button", { type: "button", "aria-pressed": String(String(v) === String(o)), onclick: () => setVal(f.key, o) }, o === "" ? "none" : o)));
       return el("select", { "aria-label": f.label, onchange: e => setVal(f.key, e.target.value) }, f.options.map(o => el("option", { value: o, selected: String(v) === String(o) }, o === "" ? "none" : o)));
     }
     if (f.type === "number") {
-      const inp = el("input", { type: "number", value: v, min: f.min, max: f.max, step: f.step || (f.int ? 1 : "any"), placeholder: f.placeholder || "", "aria-label": f.label, oninput: e => { P.values[f.key] = e.target.value; light(); } });
+      const inp = el("input", { type: "number", value: v, min: f.min, max: f.max, step: f.step || (f.int ? 1 : "any"), placeholder: f.placeholder || "preset", "aria-label": f.label, oninput: e => { P.values[f.key] = e.target.value; light(); } });
       if (f.step && f.min != null && f.max != null && f.max - f.min <= 1.01) {
         const rg = el("input", { type: "range", min: f.min, max: f.max, step: f.step, value: v === "" ? defOf(f) : v, "aria-label": f.label + " slider", oninput: e => { P.values[f.key] = e.target.value; inp.value = e.target.value; light(); } });
         inp.addEventListener("input", () => { rg.value = inp.value; });
@@ -236,48 +299,109 @@ async function upload() {
     return el("input", { type: "text", value: v, placeholder: f.placeholder || "", spellcheck: "false", "aria-label": f.label, oninput: e => { P.values[f.key] = e.target.value; light(); } });
   }
   const row = f => el("div", { class: "row" + (isMod(f) ? " chg" : ""), "data-key": f.key },
-    el("div", { class: "rl" }, el("b", { "data-tk": "field", "data-tv": f.key }, f.label), el("button", { class: "info", type: "button", "data-tk": "field", "data-tv": f.key, "aria-label": "About " + f.label }, "i"),
-      f.badge ? el("span", { class: "badge" }, f.badge) : null, f.locked ? el("span", { class: "badge", style: "color:var(--fg3);border-color:var(--line2)" }, "always on") : null,
-      f.locked ? null : el("button", { class: "rst", type: "button", onclick: () => setVal(f.key, f.type === "toggle" ? !!f.default : defOf(f)) }, "Reset")),
+    el("div", { class: "rl" }, el("span", { class: "rn", "data-tk": "field", "data-tv": f.key }, f.label), el("button", { class: "info", type: "button", "data-tk": "field", "data-tv": f.key, "aria-label": "About " + f.label, "aria-describedby": "tip" }, "i"),
+      f.badge ? el("span", { class: "badge" }, f.badge) : null, f.locked ? el("span", { class: "badge" }, "always on") : null,
+      f.locked ? null : el("button", { class: "rst", type: "button", "aria-label": "Reset " + f.label, onclick: () => setVal(f.key, f.type === "toggle" ? !!f.default : defOf(f)) }, "Reset")),
     control(f));
   function buildSections() {
     const box = $("#sections"), open = {}; box.querySelectorAll("details").forEach(d => open[d.dataset.id] = d.open);
     box.replaceChildren(...P.schema.sections.map(sec => {
       const n = sec.fields.filter(isMod).length;
-      return el("details", { class: "card sec", "data-id": sec.id, open: (open[sec.id] ?? sec.open) ? true : false },
-        el("summary", {}, el("svg", { class: "chev", width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, html: '<path d="M9 6l6 6-6 6"/>' }),
-          el("h2", {}, sec.title), el("p", {}, sec.desc), n ? el("span", { class: "mod" }, n + " changed") : null),
+      return el("details", { class: "sec", "data-id": sec.id, open: (open[sec.id] ?? false) ? true : false },
+        el("summary", {}, el("svg", { class: "chev", "aria-hidden": "true", width: 12, height: 12, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, html: '<path d="M9 6l6 6-6 6"/>' }),
+          el("span", { class: "sec-t" }, sec.title), el("span", { class: "sec-d" }, sec.desc), n ? el("span", { class: "mod" }, n + " changed") : null),
         ...sec.fields.map(row));
     }));
   }
-  const buildTrack = () => $("#track").replaceChildren(...P.schema.stages.map((s, i) => el("div", { class: "stg", tabindex: "0", "data-tk": "stage", "data-tv": s.id, "aria-label": s.label }, el("div", { class: "c" }, String(i + 1)), el("div", { class: "t" }, s.label))));
+  // one tab stop per group; arrow keys move the choice (the radio-group pattern)
+  const choice = (list, cur, name, on) => list.map((t, i) => el("button", { type: "button", class: "choice" + (t.rec ? " rec" : ""), role: "radio", "aria-checked": String(cur === t.id), tabindex: cur === t.id ? "0" : "-1", "data-id": t.id, onclick: () => on(t.id),
+      onkeydown: e => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!d) return; e.preventDefault(); on(list[(i + d + list.length) % list.length].id); } },
+    el("span", { class: "ch-top" }, el("i", { class: "mark", "aria-hidden": "true" }), el("span", { class: "ch-name" }, t.name), t.rec ? el("span", { class: "ch-rec" }, "Recommended") : null),
+    t.time ? el("span", { class: "ch-big" }, t.time) : null,
+    t.frames ? el("span", { class: "ch-meta" }, `${t.frames} frames · ${t.steps.toLocaleString("en-US")} steps · ${t.splats} splats`) : null,
+    el("span", { class: "ch-note" }, t.note)));
+  const quality = () => P.values.quick ? "quick" : (P.values.quality || "balanced");
+  function paintChoices() {
+    $("#tiers").replaceChildren(...choice(TIERS, quality(), "tier", id => { P.values.quick = false; P.values.quality = id; refresh(); }));
+    $("#kinds").replaceChildren(...choice(KINDS, kind, "kind", id => { kind = id; applyKind(); refresh(); }));
+    $("#whatWrap").hidden = kind === "person";
+  }
+  function applyKind() {
+    const what = $("#what").value.trim();
+    if (kind === "person") { P.values.target = "person"; P.values.instances = "best"; }
+    else { P.values.target = what || "auto"; P.values.instances = kind === "pair" ? "all" : "best"; }
+  }
+  $("#what").addEventListener("input", () => { applyKind(); light(); });
   function summary() {
     const v = P.values, q = v.quality || "balanced", fr = v.frames || ({ fast: 150, balanced: 400, high: 400 }[q]), st = v.steps || ({ fast: 7000, balanced: 15000, high: 30000 }[q]);
-    const rows = [["Video", file ? `${file.name} (${mb(file.size)}${file.size > LIMITS.maxUploadMB * 1e6 ? ", will be shrunk" : ""})` : "none"], ["Target", v.target || "auto"], ["Frames", v.quick ? "120" : fr], ["Steps", v.quick ? "3,000" : Number(st).toLocaleString()],
-      ["Outputs", "alpha clean, alpha, rgb"], ["Evaluation", v.eval || "standard"], ["Runs on", "cloud GPU (Modal, else Kaggle)"]];
-    $("#sum").replaceChildren(...rows.flatMap(([a, b]) => [el("dt", {}, a), el("dd", { title: String(b) }, String(b))]));
+    const tier = TIERS.find(t => t.id === q);
+    const rows = [
+      ["Video", file ? `${esc(file.name)}<small>${mb(file.size)}${dur ? " · " + Math.round(dur) + " s" : ""}${file.size > LIMITS.maxUploadMB * 1e6 ? " · will be shrunk" : ""}</small>` : `<span class="dim">None yet</span>`],
+      ["Subject", esc(KINDS.find(k => k.id === kind).name + (kind !== "person" && v.target && v.target !== "auto" ? " · " + v.target : ""))],
+      ["Quality", esc(v.quick ? "Smoke test" : tier ? tier.name : q)],
+      ["Frames", esc(String(v.quick ? 120 : fr))],
+      ["Steps", esc(v.quick ? "3,000" : Number(st).toLocaleString("en-US"))],
+      ["Outputs", "Alpha clean · alpha · RGB"],
+      ["Time", esc(v.quick ? "≈ 15 min" : tier ? tier.time : "–")],
+      ["Runs on", "Cloud GPU"],
+    ];
+    $("#sum").innerHTML = rows.map(([k, val]) => `<div><dt>${k}</dt><dd>${val}</dd></div>`).join("");
     let flags = []; try { flags = buildFlags(v); cmdOk = true; $("#cmderr").hidden = true; } catch (e) { cmdOk = false; $("#cmderr").hidden = false; $("#cmderr").textContent = e.message; }
     if (!flags.includes("--rgb-arm")) flags.push("--rgb-arm");
     $("#cmd").textContent = ["python tools/run_pipeline.py", file ? `"${file.name}"` : "<video>", ...flags].join(" ");
-    $("#start").disabled = !file || !cmdOk;
+    const ready = !!file && cmdOk;
+    $("#start").disabled = !ready;
+    $("#sheetTag").className = "p-tag " + (ready ? "ok" : "");
+    $("#sheetTag").innerHTML = `<i class="led"></i>${ready ? "Ready" : file ? "Check settings" : "Not ready"}`;
+    const n = fields().filter(isMod).filter(f => !["quality", "quick", "target", "instances"].includes(f.key)).length;
+    $("#advTag").textContent = `25 options · ${n ? n + " changed" : "defaults"}`;
   }
   function light() {   // typing in a box: update markers without rebuilding the inputs
     for (const f of fields()) { const r = view.querySelector(`.row[data-key="${f.key}"]`); r && r.classList.toggle("chg", isMod(f)); }
     view.querySelectorAll("details.sec").forEach(d => { const sec = P.schema.sections.find(s => s.id === d.dataset.id), n = sec.fields.filter(isMod).length, sm = d.querySelector("summary"); let m = sm.querySelector(".mod"); if (n && !m) { m = el("span", { class: "mod" }); sm.append(m); } if (m) { if (n) m.textContent = n + " changed"; else m.remove(); } });
     summary();
   }
-  function refresh() { buildSections(); summary(); }
-  $("#presets").replaceChildren(...PRESETS.map(p => el("button", { class: "chip", type: "button", title: p.d, onclick: () => { resetValues(); Object.assign(P.values, p.v); refresh(); toast(p.name + " applied"); } }, p.name)));
-  $("#resetAll").onclick = () => { resetValues(); refresh(); toast("Settings reset"); };
-  buildTrack(); refresh();
+  // controls are rebuilt on every change; put keyboard focus back on the same control afterwards
+  function keepFocus(fn) {
+    const a = document.activeElement, r = a && a !== document.body && a.closest ? a.closest(".row[data-key], details.sec, #tiers, #kinds") : null;
+    if (!r) return fn();
+    const key = r.matches(".row") ? `.row[data-key="${r.dataset.key}"]` : r.matches(".sec") ? `details.sec[data-id="${r.dataset.id}"]` : "#" + r.id;
+    const lab = a.getAttribute("aria-label"), seg = a.closest(".seg"), segI = seg ? [...seg.children].indexOf(a) : -1, isSum = a.tagName === "SUMMARY";
+    fn();
+    const n = view.querySelector(key); if (!n) return;
+    let t = r.matches("#tiers, #kinds") ? n.querySelector('[aria-checked="true"]')
+      : isSum ? n.querySelector(":scope > summary")
+      : lab ? n.querySelector(`[aria-label="${CSS.escape(lab)}"]`)
+      : seg ? n.querySelector(".seg")?.children[segI] : null;
+    if (!t || !t.getClientRects().length) t = n.querySelector("select, input, .sw, .seg button, summary");
+    t && t.focus();
+  }
+  function refresh() { keepFocus(() => { buildSections(); paintChoices(); summary(); }); }
+  $("#resetAll").onclick = () => { resetValues(); kind = "object"; $("#what").value = ""; applyKind(); refresh(); toast("Settings reset."); };
+  applyKind(); refresh();
 
   const drop = $("#drop");
   const pick = f => {
-    if (!f || !f.type.startsWith("video/")) { toast("Choose a video file."); return; }
-    file = f; const u = URL.createObjectURL(f);
-    $("#dropBody").innerHTML = `<video src="${u}" muted playsinline autoplay loop></video><div class="vid"><span class="nm">${esc(f.name)}</span><span class="meta">${mb(f.size)}</span></div><p style="margin:12px 0 0">Click or drop to choose another video.</p>`;
+    if (!f) return;
+    if (!f.type.startsWith("video/")) { drop.classList.add("err"); $("#vidTag").innerHTML = '<i class="led"></i>Not a video'; $("#vidTag").className = "p-tag bad"; toast("That file isn't a video. Choose an mp4, mov or webm."); return; }
+    drop.classList.remove("err");
+    file = f; dur = 0; const u = URL.createObjectURL(f);
+    $("#dropBody").innerHTML = `<div class="rec"><video src="${u}" muted playsinline autoplay loop></video><span class="rec-l"><i class="led"></i>REC</span><span class="rec-r" id="recDur">--:--</span></div>
+      <dl class="rows tight"><div><dt>File</dt><dd>${esc(f.name)}</dd></div><div><dt>Size</dt><dd>${mb(f.size)}</dd></div><div><dt>Length</dt><dd id="lenCheck">Reading…</dd></div></dl>
+      <p class="bay-note">Click or drop to choose another video.</p>`;
+    const vid = $("#dropBody video");
+    vid.addEventListener("loadedmetadata", () => {
+      dur = vid.duration || 0; const mm = Math.floor(dur / 60), ss = Math.round(dur % 60);
+      $("#recDur").textContent = `${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+      const lc = $("#lenCheck");
+      if (dur && dur < 8) { lc.innerHTML = `<span class="warn">${Math.round(dur)} s · short, may give few views</span>`; }
+      else if (dur > 120) { lc.innerHTML = `<span class="warn">${Math.round(dur)} s · long, upload takes a while</span>`; }
+      else lc.innerHTML = `<span class="ok">${Math.round(dur)} s · good</span>`;
+      summary();
+    }, { once: true });
+    $("#vidTag").innerHTML = '<i class="led"></i>Loaded'; $("#vidTag").className = "p-tag ok";
     if (!$("#title").value) $("#title").value = f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").slice(0, 60);
-    $("#runnote").textContent = "You can close the page after the upload; the scan keeps going."; summary();
+    $("#runnote").textContent = "You can close this tab once the upload finishes. The scan keeps going."; summary();
   };
   $("#file").onchange = e => pick(e.target.files[0]);
   ["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
@@ -285,20 +409,21 @@ async function upload() {
   drop.addEventListener("drop", e => pick(e.dataTransfer.files[0]));
   $("#start").onclick = async () => {
     if (!file || !cmdOk) return;
-    const btn = $("#start"), bar = $("#progBar"), lab = $("#progLabel"); btn.disabled = true; $("#prog").hidden = false;
+    const btn = $("#start"), lab = $("#progLabel"), bar = $("#progBar"); btn.disabled = true; $("#prog").hidden = false;
+    const setP = p => { bar.innerHTML = blocks(p, 16); btn.textContent = `${lab.dataset.v} ${Math.round(p * 100)} %`; };
     const v = { ...P.values };
     const settings = { values: v, quality: v.quick ? "quick" : (v.quality || "balanced"), subject: String(v.target || "auto").toLowerCase() === "person" ? "person" : "auto" };
     try {
       let f = file;
       if (f.size > LIMITS.maxUploadMB * 1e6) {
-        lab.textContent = "Shrinking the video to fit the upload limit. Keep this tab open.";
-        f = await shrinkVideo(f, { maxMB: LIMITS.maxUploadMB - 5, onProgress: p => bar.style.width = Math.round(p * 100) + "%" });
+        lab.dataset.v = "Shrinking"; lab.textContent = "Shrinking the video to fit the upload limit. Keep this tab open."; setP(0);
+        f = await shrinkVideo(f, { maxMB: LIMITS.maxUploadMB - 5, onProgress: setP });
       }
-      lab.textContent = "Uploading"; bar.style.width = "0%";
-      const id = await api.create({ title: $("#title").value.trim() || "Untitled scan", settings, file: f, onProgress: p => bar.style.width = Math.round(p * 100) + "%" });
+      lab.dataset.v = "Uploading"; lab.textContent = "Uploading to your private space"; setP(0);
+      const id = await api.create({ title: $("#title").value.trim() || "Untitled scan", settings, file: f, onProgress: setP });
       toast("Scan started.");
       location.hash = "#/scan/" + encodeURIComponent(id);
-    } catch (err) { toast(err.message || String(err), 6000); btn.disabled = false; $("#prog").hidden = true; }
+    } catch (err) { toast(err.message || String(err), 6000); btn.disabled = false; btn.textContent = "Start scan"; $("#prog").hidden = true; }
   };
 }
 
@@ -306,7 +431,7 @@ async function upload() {
 async function scan(id) {
   setNav("scans");
   const s = await api.get(id);
-  if (!s) { view.innerHTML = `<div class="wrap"><div class="empty"><h3>Scan not found</h3><p>It may have been deleted, or it belongs to another account.</p><a class="btn" href="#/scans">Back to scans</a></div></div>`; return; }
+  if (!s) { view.innerHTML = `<div class="wrap"><div class="empty"><h1>Scan not found</h1><p>It may have been deleted, or it belongs to another account.</p><a class="btn" href="#/scans">Back to scans</a></div></div>`; return; }
   if (s.status !== "done") return workPage(s);
 
   document.body.classList.add("viewer-open");
@@ -317,7 +442,7 @@ async function scan(id) {
   view.innerHTML = `
   <div id="stage"><div class="pane" id="p0"><canvas aria-label="3D view of ${esc(s.title)}"></canvas><span class="tag" id="t0"></span></div><div class="pane" id="p1" hidden><canvas aria-label="Second 3D view"></canvas><span class="tag" id="t1"></span></div></div>
   <div class="vbar">
-    <a class="grp brand" href="#/scans" style="text-decoration:none" title="Back to scans">${CUBE(18)}majja3d</a>
+    <a class="grp brand" href="#/scans" title="Back to scans">${CUBE(18)}<span>MAJJA3D</span></a>
     <div class="grp"><span class="vtitle">${esc(s.title)}</span><select id="f0" aria-label="Model">${opts(first)}</select><select id="f1" aria-label="Compare with" hidden>${opts(second)}</select></div>
     <div class="grp">
       <button class="b" id="cmp" aria-pressed="false" title="Show two versions side by side with one camera"${made.length < 2 ? " disabled" : ""}>Compare</button>
@@ -333,7 +458,7 @@ async function scan(id) {
       <button class="b danger" id="del">Delete</button>
     </div>
   </div>
-  <div id="vmsg"><div><b id="ldTitle">Loading</b><span id="ldText"></span><div class="bar2"><i id="ldBar"></i></div></div></div>
+  <div id="vmsg"><div><b id="ldTitle">Loading</b><span id="ldText"></span><div id="ldBar">${blocks(0, 16)}</div></div></div>
   <div id="vhelp">Drag to orbit · right-drag or two fingers to pan · scroll or pinch to zoom</div>
   <div id="vinfo"></div>`;
   const state = newState(!!(s.flip ?? m.flip)), V = [null, null], cur = [first, second];
@@ -352,11 +477,11 @@ async function scan(id) {
   const load = async i => {
     const key = cur[i]; if (V[i]) { V[i].destroy(); V[i] = null; }
     const pane = $("#p" + i), old = pane.querySelector("canvas"), cv = old.cloneNode(false); old.replaceWith(cv);
-    $("#vmsg").hidden = false; $("#ldTitle").textContent = "Loading " + labelOf(key); $("#ldBar").style.width = "0%";
+    $("#vmsg").hidden = false; $("#ldTitle").textContent = "Loading " + labelOf(key); $("#ldText").textContent = ""; $("#ldBar").innerHTML = blocks(0, 16);
     try {
       const url = await api.plyUrl(s, key);
       if (i === 0) { $("#dl").href = url; $("#dl").download = `${(s.title || "scan").replace(/[^\w-]+/g, "_")}_${key}.ply`; }
-      const v = await openViewer(cv, url, { state, onProgress: (p, got) => { $("#ldBar").style.width = Math.round((p ?? 0.5) * 100) + "%"; $("#ldText").textContent = mb(got); } });
+      const v = await openViewer(cv, url, { state, onProgress: (p, got) => { $("#ldBar").innerHTML = blocks(p ?? 0.5, 16); $("#ldText").textContent = mb(got); } });
       if (!alive) return v.destroy();
       V[i] = v; $("#vmsg").hidden = true; info();
     } catch (e) { $("#ldTitle").textContent = "Could not load the scan"; $("#ldText").textContent = e.message || String(e); }
@@ -385,36 +510,47 @@ async function scan(id) {
 function workPage(s) {
   const st = STATUS[s.status] || STATUS.failed, failed = s.status === "failed";
   const idx = failed ? -1 : st.step;
+  const t0 = new Date(s.created_at).getTime();
   view.innerHTML = `
   <div class="wrap">
-    <h1>${esc(s.title || "Untitled scan")}</h1>
-    <p class="lead">Started ${esc(ago(s.created_at))} · ${esc(s.settings?.subject === "person" ? "person" : "object")} · ${esc(s.settings?.quality || "balanced")}</p>
+    <div class="page-hd">
+      <div><p class="eyebrow">Subject ${esc(code(s))} · ${esc(subjOf(s))} · ${esc(qualOf(s))}</p><h1>${esc(s.title || "Untitled scan")}</h1></div>
+      <p class="lead">${failed ? "This scan stopped. You can start it again with the same video and settings." : "Building on a cloud GPU. You can close this tab; the scan keeps going and shows up in Scans when it's ready."}</p>
+    </div>
     <div class="grid">
       <div class="stack">
-        <div class="card live">
-          <div class="hd"><h2>${failed ? "Stopped" : "Live run"}</h2><span class="sp"></span><span class="pill"><span class="dot ${dotOf(s)}"></span>${esc(st.label)}</span></div>
-          <div class="bd">
-            <div class="track">${STEPS.map((n, i) => `<div class="stg ${i < idx ? "done" : i === idx ? "active" : ""}"><div class="c">${i + 1}</div><div class="t">${esc(n)}</div></div>`).join("")}</div>
-            <div class="cap">${failed ? `<span style="color:var(--red)">${esc(s.error || "No reason was recorded.")}</span>` : esc(waitText(s.status))}</div>
-          </div>
-        </div>
+        ${panel(failed ? "Run log · stopped" : "Run log", `
+          <ol class="log">${STEPS.map((n, i) => `<li class="${i < idx ? "done" : i === idx ? "now" : ""}"><span class="lm" aria-hidden="true"></span><span class="ln">${String(i + 1).padStart(2, "0")}</span><span class="lt">${esc(n)}</span><span class="ls">${i < idx ? "Done" : i === idx ? `Now<span class="cursor" aria-hidden="true">_</span>` : ""}</span></li>`).join("")}</ol>
+          <div class="pad">${failed ? `<p class="help bad">${esc(s.error || "No reason was recorded.")}</p>` : `${blocks(Math.max(idx, 0) / (STEPS.length - 1), 24)}<p class="help">${esc(waitText(s.status))}</p>`}</div>`,
+          { tag: failed ? `<span class="bad">Stopped</span>` : `<span id="elapsed">00:00:00</span>` })}
       </div>
-      <div class="aside"><div class="card"><div class="hd"><h2>Scan</h2></div><div class="bd">
-        <dl class="sum"><dt>Status</dt><dd>${esc(st.label)}</dd><dt>Video</dt><dd>${mb(s.video_bytes)}</dd><dt>Outputs</dt><dd>alpha clean, alpha, rgb</dd><dt>Runs on</dt><dd>${(s.kaggle_name || "").startsWith("modal:") ? "Modal GPU" : s.kaggle_name ? "Kaggle GPU" : "cloud GPU"}</dd></dl>
-        <div style="margin-top:14px;display:grid;gap:8px">${failed ? `<button class="btn primary big" id="retry">Try again</button>` : ""}<a class="btn big" href="#/scans">Back to scans</a><button class="btn danger big" id="del">Delete scan</button></div>
-      </div></div></div>
+      <aside class="aside">
+        ${panel("Run sheet", rowsHtml([
+          ["Status", `<span class="${failed ? "bad" : "run"}">${esc(st.label)}</span>`],
+          ["Started", esc(dmy(s.created_at))],
+          ["Video", mb(s.video_bytes)],
+          ["Subject", esc(subjOf(s))],
+          ["Quality", esc(qualOf(s))],
+          ["Outputs", "Alpha clean · alpha · RGB"],
+          ["Runs on", esc(runsOn(s))],
+        ]) + `<div class="pad btn-col">${failed ? `<button class="btn primary big" id="retry">Start again</button>` : ""}<a class="btn" href="#/scans">Back to scans</a><button class="btn danger" id="del">Delete scan</button></div>`, { cls: "sheet" })}
+      </aside>
     </div>
   </div>`;
   $("#del").onclick = () => removeScan(s);
   const r = $("#retry"); if (r) r.onclick = async () => { await api.retry(s.id); toast("Started again."); route(); };
-  if (!failed) poll = setInterval(async () => { const n = await api.get(s.id); if (!n || n.status !== s.status) { clearInterval(poll); route(); } }, api.demo ? 1000 : 10000);
+  if (!failed) {
+    const tick = () => { const e = $("#elapsed"); if (!e) return; const d = Math.max(0, (Date.now() - t0) / 1000); e.textContent = [d / 3600, d / 60 % 60, d % 60].map(x => String(Math.floor(x)).padStart(2, "0")).join(":"); };
+    tick(); const tk = setInterval(() => { if (!$("#elapsed")) return clearInterval(tk); tick(); }, 1000);
+    poll = setInterval(async () => { const n = await api.get(s.id); if (!n || n.status !== s.status) { clearInterval(poll); route(); } }, api.demo ? 1000 : 10000);
+  }
 }
 function waitText(st) {
   return {
     uploading: "Uploading your video.",
     uploaded: "Your video is uploaded. The run starts within about 5 to 15 minutes.",
-    queued: "Waiting for a GPU. On Modal this takes seconds; on Kaggle it can take a while at busy times. You can close this page.",
-    running: "Finding the camera path, cutting out the subject and training the splats (alpha and rgb). This takes 20 to 60 minutes.",
+    queued: "Waiting for a GPU. On Modal this takes seconds; on Kaggle it can take a while at busy times.",
+    running: "Finding the camera path, cutting out the subject and training the splats. This takes 20 to 60 minutes.",
     fetching: "Almost done: saving the three versions of your scan.",
   }[st] || "";
 }
@@ -423,21 +559,22 @@ async function removeScan(s) {
   try { await api.remove(s); toast("Scan deleted."); if (location.hash === "#/scans") route(); else location.hash = "#/scans"; } catch (e) { toast(e.message || String(e)); }
 }
 
-/* ---------------- profile ---------------- */
+/* ---------------- profile: operator file ---------------- */
 async function profile() {
   setNav("profile");
   const u = api.user(), all = await api.list();
   const done = all.filter(s => s.status === "done").length, failed = all.filter(s => s.status === "failed").length;
-  const used = all.reduce((t, s) => t + (s.ply_bytes || 0) + (s.video_bytes || 0), 0);
+  const used = all.reduce((t, s) => t + (s.ply_bytes || 0) + (s.video_bytes || 0), 0), cap = LIMITS.storageMB * 1e6;
   view.innerHTML = `
-  <div class="wrap" style="max-width:720px">
-    <div class="who"><div class="avatar">${u.avatar ? `<img src="${esc(u.avatar)}" alt="">` : esc((u.name || "?")[0].toUpperCase())}</div><div><h1>${esc(u.name)}</h1><p>${esc(u.email)}</p></div></div>
-    <div class="card"><div class="hd"><h2>Your scans</h2></div><div class="bd">
-      <dl class="sum"><dt>Ready</dt><dd>${done}</dd><dt>In progress</dt><dd>${all.length - done - failed}</dd><dt>Failed</dt><dd>${failed}</dd><dt>Storage used</dt><dd>${mb(used)} of ${LIMITS.storageMB >= 1024 ? LIMITS.storageMB / 1024 + " GB" : LIMITS.storageMB + " MB"}</dd></dl>
-      <div class="bar" style="margin-top:12px"><i style="width:${Math.min(100, used / (LIMITS.storageMB * 1e6) * 100).toFixed(1)}%"></i></div>
-      <div class="note">Videos and the three versions of each scan count towards the space. Delete old scans to free it.</div>
-    </div></div>
-    <div class="btns" style="margin-top:16px"><button class="btn" id="out">Sign out</button><span class="sp"></span>${all.length ? `<button class="btn danger" id="wipe">Delete all my scans</button>` : ""}</div>
+  <div class="wrap narrow">
+    <div class="page-hd"><div><p class="eyebrow">Operator file</p><h1>Profile</h1></div></div>
+    ${panel("Operator", `<div class="op-card"><div class="op-pic">${u.avatar ? `<img src="${esc(u.avatar)}" alt="">` : `<span>${esc((u.name || "?")[0].toUpperCase())}</span>`}</div>
+      ${rowsHtml([["Name", esc(u.name)], ["Email", esc(u.email || "–")], ["Signed in with", api.demo ? "Demo" : "Google"]])}</div>`)}
+    ${panel("Subjects", rowsHtml([
+      ["Ready", String(done)], ["In progress", String(all.length - done - failed)], ["Failed", String(failed)],
+      ["Storage", `${mb(used)} of ${LIMITS.storageMB >= 1024 ? LIMITS.storageMB / 1024 + " GB" : LIMITS.storageMB + " MB"}`],
+    ]) + `<div class="pad">${blocks(Math.min(1, used / cap), 24)}<p class="help">Videos and the three versions of each scan count towards the space. Delete old scans to free it.</p></div>`)}
+    <div class="btns"><button class="btn" id="out">Sign out</button><span class="sp"></span>${all.length ? `<button class="btn danger" id="wipe">Delete all my scans</button>` : ""}</div>
   </div>`;
   $("#out").onclick = async () => { await api.signOut(); location.hash = "#/"; route(); };
   const w = $("#wipe"); if (w) w.onclick = async () => {
@@ -450,7 +587,7 @@ async function profile() {
 /* ---------------- boot ---------------- */
 (async () => {
   try { api = await makeBackend(); }
-  catch (e) { view.innerHTML = `<div class="wrap"><div class="empty"><h3>Could not start</h3><p>${esc(e.message || e)}</p></div></div>`; return; }
+  catch (e) { view.innerHTML = `<div class="wrap"><div class="empty"><h1>Could not start</h1><p>${esc(e.message || e)}</p><p>Reload the page. If this keeps happening, check the backend settings in config.js.</p><button class="btn" onclick="location.reload()">Reload</button></div></div>`; return; }
   api.onAuth(() => route());
   route();
 })();
