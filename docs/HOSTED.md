@@ -47,17 +47,29 @@ Repo **Settings → Secrets and variables → Actions**, add:
 |---|---|
 | `SUPABASE_URL` | Supabase → Project Settings → API → Project URL |
 | `SUPABASE_SERVICE_KEY` | same page, **service_role** key (secret: it bypasses row-level security) |
-| `KAGGLE_API_TOKEN` | Kaggle → Settings → API → Generate New Token |
+| `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | modal.com → Settings → API Tokens → New Token (first choice: starts in seconds) |
+| `KAGGLE_API_TOKEN` | Kaggle → Settings → API → Generate New Token (fallback when Modal is not set or its monthly budget is used) |
 
-Optional variable `KAGGLE_USERNAME` (defaults to `dan89p13`). The **Scan worker** workflow then runs every
-10 minutes; it does nothing until the secrets exist. Run it by hand from the Actions tab to test.
+Optional variables: `KAGGLE_USERNAME` (defaults to `dan89p13`), `MAJJA_MODAL_BUDGET_USD` (defaults to `25`).
+
+### Modal (free credit, no queue)
+
+1. Sign up at modal.com and add a card (needed for the Starter plan's $30/month free credit).
+2. In Modal's billing settings, set a workspace spending limit as low as it allows, so nothing is ever charged.
+3. Create an API token and save it as the two secrets above.
+4. Actions → **Deploy GPU worker to Modal** → Run workflow. The first build downloads about 5 GB of model weights
+   (15–25 min); later deploys reuse it. Re-run it after changing the Supabase secrets.
+
+The worker estimates this month's Modal use from each scan's recorded GPU time (about $1 per hour) and switches to Kaggle
+before it reaches `MAJJA_MODAL_BUDGET_USD`, so the free credit is not exceeded. The **Scan worker** workflow then runs every
+5 minutes; it does nothing until the secrets exist. Run it by hand from the Actions tab to test.
 
 ## How a scan moves
 
-`uploading` (browser) → `uploaded` (browser, when the upload finishes) → `queued` (worker submitted it to Kaggle)
+`uploading` (browser) → `uploaded` (browser, when the upload finishes) → `queued` (worker started a Modal or Kaggle run)
 → `running` → `fetching` → `done`, or `failed` with a plain-language reason and a **Try again** button.
 
-At most two scans run on Kaggle at once (`MAJJA_MAX_ACTIVE`); the rest wait. A scan still queued after 11 hours is
+At most two scans run at once (`MAJJA_MAX_ACTIVE`); the rest wait. A scan still queued after 11 hours is
 marked failed. Kaggle gives 30 free GPU hours a week per account; a Balanced scan uses about 35 minutes.
 
 ## Privacy

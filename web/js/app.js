@@ -1,12 +1,13 @@
 import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js";
 import { openViewer, newState, BGS } from "./viewer.js";
+import { renderHome } from "./home.js";
 import { shrinkVideo } from "./shrink.js";
 import { LIMITS } from "./config.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const view = $("#view");
-let api, poll = 0, viewers = [], stopLoop = () => {};
+let api, poll = 0, viewers = [], stopLoop = () => {}, stopHome = () => {};
 
 const CUBE = (w = 18) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4z"/><path d="M12 12l8.5-4.6M12 12L3.5 7.4M12 12v9.5"/></svg>`;
 const UPLOAD = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>';
@@ -33,10 +34,10 @@ $("#theme").onclick = () => { const t = document.documentElement.dataset.theme =
 
 /* ---------------- router ---------------- */
 async function route() {
-  clearInterval(poll); leaveViewer(); window.scrollTo(0, 0);
+  clearInterval(poll); leaveViewer(); stopHome(); stopHome = () => {}; window.scrollTo(0, 0);
   const u = api.user(); paintUser(u);
-  const [, page, id] = (location.hash || "#/scans").split("/");
-  if (!u) return signin();
+  const [, page, id] = (location.hash || (u ? "#/scans" : "#/home")).split("/");
+  if (!u || page === "home") return home(u);
   try {
     if (page === "upload") return await upload();
     if (page === "profile") return await profile();
@@ -45,6 +46,16 @@ async function route() {
   } catch (e) { view.innerHTML = `<div class="wrap"><div class="empty"><h3>Something went wrong</h3><p>${esc(e.message || e)}</p></div></div>`; }
 }
 addEventListener("hashchange", route);
+
+/* ---------------- landing (signed out, or #/home) ---------------- */
+function home(u) {
+  $("#top").hidden = true;
+  const go = async () => {
+    if (u) { location.hash = "#/scans"; return; }
+    try { await api.signIn(); if (api.demo) { location.hash = "#/scans"; route(); } } catch (e) { toast(e.message || "Sign-in failed"); }
+  };
+  stopHome = renderHome(view, { signedIn: !!u, start: go, demo: api.demo });
+}
 
 /* ---------------- sign in ---------------- */
 function signin() {
@@ -243,7 +254,7 @@ async function upload() {
   function summary() {
     const v = P.values, q = v.quality || "balanced", fr = v.frames || ({ fast: 150, balanced: 400, high: 400 }[q]), st = v.steps || ({ fast: 7000, balanced: 15000, high: 30000 }[q]);
     const rows = [["Video", file ? `${file.name} (${mb(file.size)}${file.size > LIMITS.maxUploadMB * 1e6 ? ", will be shrunk" : ""})` : "none"], ["Target", v.target || "auto"], ["Frames", v.quick ? "120" : fr], ["Steps", v.quick ? "3,000" : Number(st).toLocaleString()],
-      ["Outputs", "alpha clean, alpha, rgb"], ["Evaluation", v.eval || "standard"], ["Runs on", "Kaggle GPU"]];
+      ["Outputs", "alpha clean, alpha, rgb"], ["Evaluation", v.eval || "standard"], ["Runs on", "cloud GPU (Modal, else Kaggle)"]];
     $("#sum").replaceChildren(...rows.flatMap(([a, b]) => [el("dt", {}, a), el("dd", { title: String(b) }, String(b))]));
     let flags = []; try { flags = buildFlags(v); cmdOk = true; $("#cmderr").hidden = true; } catch (e) { cmdOk = false; $("#cmderr").hidden = false; $("#cmderr").textContent = e.message; }
     if (!flags.includes("--rgb-arm")) flags.push("--rgb-arm");
@@ -389,7 +400,7 @@ function workPage(s) {
         </div>
       </div>
       <div class="aside"><div class="card"><div class="hd"><h2>Scan</h2></div><div class="bd">
-        <dl class="sum"><dt>Status</dt><dd>${esc(st.label)}</dd><dt>Video</dt><dd>${mb(s.video_bytes)}</dd><dt>Outputs</dt><dd>alpha clean, alpha, rgb</dd><dt>Runs on</dt><dd>Kaggle GPU</dd></dl>
+        <dl class="sum"><dt>Status</dt><dd>${esc(st.label)}</dd><dt>Video</dt><dd>${mb(s.video_bytes)}</dd><dt>Outputs</dt><dd>alpha clean, alpha, rgb</dd><dt>Runs on</dt><dd>${(s.kaggle_name || "").startsWith("modal:") ? "Modal GPU" : s.kaggle_name ? "Kaggle GPU" : "cloud GPU"}</dd></dl>
         <div style="margin-top:14px;display:grid;gap:8px">${failed ? `<button class="btn primary big" id="retry">Try again</button>` : ""}<a class="btn big" href="#/scans">Back to scans</a><button class="btn danger big" id="del">Delete scan</button></div>
       </div></div></div>
     </div>
@@ -401,8 +412,8 @@ function workPage(s) {
 function waitText(st) {
   return {
     uploading: "Uploading your video.",
-    uploaded: "Your video is uploaded. The run starts within about 10 minutes.",
-    queued: "Waiting for a free Kaggle GPU. At busy times this can take a while; you can close this page.",
+    uploaded: "Your video is uploaded. The run starts within about 5 to 15 minutes.",
+    queued: "Waiting for a GPU. On Modal this takes seconds; on Kaggle it can take a while at busy times. You can close this page.",
     running: "Finding the camera path, cutting out the subject and training the splats (alpha and rgb). This takes 20 to 60 minutes.",
     fetching: "Almost done: saving the three versions of your scan.",
   }[st] || "";

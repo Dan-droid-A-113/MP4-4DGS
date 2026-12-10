@@ -73,7 +73,16 @@ try:
     # GPU build of COLMAP's python bindings (SIFT extraction + matching on CUDA); plain CPU pycolmap if that wheel fails
     if sh(f"{sys.executable} -m pip install -q pycolmap-cuda12", check=False, tail=3000).returncode:
         sh(f"{sys.executable} -m pip install -q pycolmap", tail=3000)
-    sh(f"{sys.executable} -m pip install -q gsplat ninja safetensors", tail=3000)
+    # gsplat: use the prebuilt wheel for Kaggle's torch/CUDA when one exists (skips the ~5 min CUDA compile); else build it
+    import torch
+    tv = torch.__version__.split("+")[0].split(".")[:2]; cu = (torch.version.cuda or "").replace(".", "")
+    idx = f"https://docs.gsplat.studio/whl/pt{tv[0]}{tv[1]}cu{cu}"
+    if sh(f"{sys.executable} -m pip install -q --no-deps --only-binary=:all: gsplat --index-url {idx}", check=False, tail=3000).returncode:
+        log("no prebuilt gsplat wheel at", idx, "- building it (about 5 min)")
+        sh(f"{sys.executable} -m pip install -q gsplat", tail=3000)
+    else:
+        log("prebuilt gsplat wheel from", idx)
+    sh(f"{sys.executable} -m pip install -q jaxtyping rich ninja safetensors", tail=3000)
     test = """
 import torch
 from gsplat.rendering import rasterization

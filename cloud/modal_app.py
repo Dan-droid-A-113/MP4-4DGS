@@ -1,43 +1,114 @@
-"""Run one majja3d job on a Modal GPU (pay per second, scales to zero). UNTESTED: written without a Modal account; Modal's API moves, so check
-https://modal.com/docs if a call below is rejected.
-One-time:   pip install modal   then   modal setup      (you log in in the browser; nothing is stored by Claude)
-Run:        modal run cloud/modal_app.py --video "C:\\path\\clip.mp4" --name myclip --args-json "[\\"--target=red mug\\"]"
-Results land in results/<name>/ exactly like a Kaggle or local run. The image is built from cloud/Dockerfile (first build downloads ~5 GB of weights, then cached)."""
-import json, re, shutil, subprocess, sys, zipfile
+"""majja3d on a Modal GPU (pay per second, scales to zero; the Starter plan's monthly free credit covers roughly 30 scans).
+
+Two entry points share one image:
+  run_scan  - used by the hosted web app. Deployed once (`modal deploy cloud/modal_app.py`, done by
+              .github/workflows/modal-deploy.yml); cloud/supabase_worker.py spawns it for each uploaded scan. It downloads the
+              video from Supabase, runs the pipeline, uploads alpha clean / alpha / rgb + a thumbnail and marks the scan done.
+              Needs the Modal secret "majja3d-supabase" (SUPABASE_URL, SUPABASE_SERVICE_KEY); the deploy workflow creates it.
+  run_job   - used by the laptop app (Pipeline tab -> Run on -> Modal GPU):
+              modal run cloud/modal_app.py --video "C:\\path\\clip.mp4" --name myclip --args-json "[\\"--target=red mug\\"]"
+              Results land in results/<name>_modal/ like a Kaggle or local run.
+
+The image downloads about 5 GB of model weights once at build time and compiles gsplat's CUDA kernels once, so a scan starts in seconds."""
+import json, os, re, shutil, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
 import modal
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-CTX = HERE / "_ctx"
-GPU = "L4"          # 24 GB. "T4" is cheaper and also works (16 GB); "A10G"/"A100" for bigger scenes
+GPU = os.environ.get("MAJJA_MODAL_GPU", "L4")      # 24 GB, about $0.80/h. "T4" (16 GB) is cheaper and slower.
+APP = "/app"
 
-
-def stage_context():
-    """Copy only the code into a clean build context (the workspace itself holds many GB of weights, jobs and venvs)."""
-    shutil.rmtree(CTX, ignore_errors=True); CTX.mkdir()
-    for d in ("tools", "cloud", "corridorkey", "scripts", "third_party/MoGe"):
-        shutil.copytree(ROOT / d, CTX / d, ignore=shutil.ignore_patterns("__pycache__", "_runs", "_ctx", "*.bat", "*.exe", "*.pyc", "*.ipynb"))
-    for f in ("infer.py", "requirements.txt"):
-        shutil.copy(ROOT / f, CTX / f)
-    shutil.copy(HERE / "Dockerfile", CTX / "Dockerfile")
-
+if modal.is_local():
+    reqs = [l for l in (ROOT / "requirements.txt").read_text().splitlines() if l.strip() and not l.lower().startswith("torch")]
+    image = (
+        modal.Image.from_registry("nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04", add_python="3.12")
+        .apt_install("git", "ffmpeg", "libgl1", "libglib2.0-0t64", "ninja-build", "build-essential")
+        .env({"PYTHONUNBUFFERED": "1", "TORCH_CUDA_ARCH_LIST": "7.5;8.6;8.9", "MAJJA_EXH_MAX": "800", "MAJJA_EXH_FIRST": "1"})
+        .pip_install("torch==2.9.1", "torchvision==0.24.1", index_url="https://download.pytorch.org/whl/cu128")
+        .pip_install(*reqs, "requests", "jaxtyping", "rich", "ninja")
+        .run_commands("pip install pycolmap-cuda12 || pip install pycolmap")
+        # gsplat: prebuilt wheel when one exists for this torch/CUDA, otherwise build; then compile/load the kernels once on a GPU
+        .run_commands("pip install --no-deps --only-binary=:all: gsplat --index-url https://docs.gsplat.studio/whl/pt29cu128 || pip install gsplat")
+        .add_local_file(HERE / "gs_test.py", "/opt/gs_test.py", copy=True)
+        .run_commands("python /opt/gs_test.py", gpu=GPU)
+        # weights baked in (CorridorKey + 3 foundation models at pinned revisions, about 5 GB); code is added after, so edits don't refetch them
+        .add_local_dir(ROOT / "scripts", f"{APP}/scripts", copy=True)
+        .run_commands(f"cd {APP} && python scripts/download_weights.py")
+        .add_local_file(ROOT / "infer.py", f"{APP}/infer.py")
+        .add_local_dir(ROOT / "corridorkey", f"{APP}/corridorkey", ignore=["**/__pycache__"])
+        .add_local_dir(ROOT / "tools", f"{APP}/tools", ignore=["**/__pycache__", "*.bat", "*.exe"])
+        .add_local_dir(ROOT / "cloud", f"{APP}/cloud", ignore=["**/__pycache__", "_runs", "_ctx", "*.ipynb"])
+        .add_local_dir(ROOT / "third_party" / "MoGe", f"{APP}/third_party/MoGe", ignore=["**/__pycache__"])
+    )
+else:
+    image = modal.Image.debian_slim()     # inside the container the real image is already in place
 
 app = modal.App("majja3d")
 vol = modal.Volume.from_name("majja3d-data", create_if_missing=True)
-if modal.is_local():
-    stage_context()
-    image = modal.Image.from_dockerfile(str(CTX / "Dockerfile"), context_dir=str(CTX))
-else:
-    image = modal.Image.debian_slim()     # inside the container the real image is already in place
+
+
+def pipeline(video, name, args, out):
+    """Run tools/pipeline.py and lay out the result like a Kaggle pull: out/*.ply and out/cloud_run/{results,reports,renders,...}.
+    Returns the pipeline's exit code."""
+    root = Path(APP); run = out / "cloud_run"; run.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, MAJJA_PY=sys.executable)
+    cmd = [sys.executable, str(root / "tools" / "pipeline.py"), str(video), "--trainer", "gsplat", "--sfm", "pycolmap", "--no-open", "--name", name] + list(args)
+    print("RUN", " ".join(cmd), flush=True)
+    with open(run / "pipeline_stdout.log", "w") as lf:
+        p = subprocess.Popen(cmd, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        for line in p.stdout:
+            print(line, end="", flush=True); lf.write(line)
+        rc = p.wait()
+    (run / "exit_code.txt").write_text(str(rc))
+    res, job = root / "results" / name, root / "jobs" / name
+    if res.exists():
+        shutil.copytree(res, run / "results", dirs_exist_ok=True)
+        for f in res.glob("*.ply"): shutil.copy(f, out / f.name)
+    for rel in ("pipeline.log", "state.json", "config.json", "poses.json", "report.json", "train.json", "status.json"):
+        if (job / rel).exists(): shutil.copy(job / rel, run / rel)
+    if (job / "reports").exists(): shutil.copytree(job / "reports", run / "reports", dirs_exist_ok=True)
+    evs = sorted((job / "brush_out" / "alpha").glob("eval_*/*.png"))
+    if evs:
+        (run / "renders").mkdir(exist_ok=True)
+        for i in sorted({0, len(evs) // 3, len(evs) // 2, 2 * len(evs) // 3}): shutil.copy(evs[i], run / "renders" / evs[i].name)
+    return rc
+
+
+@app.function(image=image, gpu=GPU, timeout=3 * 3600, secrets=[modal.Secret.from_name("majja3d-supabase")], max_containers=2)
+def run_scan(s: dict, args: list) -> dict:
+    sys.path.insert(0, f"{APP}/cloud")
+    import supabase_worker as w
+    sid, t0 = s["id"], time.time()
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        w.patch(sid, status="running", error=None)
+        ext = (s.get("video_path") or "x.mp4").rsplit(".", 1)[-1]
+        vid = tmp / f"{w.kname(sid)}.{ext}"
+        w.download("videos", s["video_path"], vid)
+        out = tmp / "out"
+        rc = pipeline(vid, w.kname(sid), args, out)
+        w.patch(sid, status="fetching")
+        w.publish(s, out, rc, extra={"backend": "modal", "gpu": GPU, "gpu_seconds": round(time.time() - t0)})
+        return {"ok": rc == 0, "seconds": round(time.time() - t0)}
+    except Exception as e:  # noqa
+        print("run_scan failed:", repr(e), flush=True)
+        w.patch(sid, status="failed", error=f"The run stopped: {str(e)[:300]}", metrics={"backend": "modal", "gpu_seconds": round(time.time() - t0)})
+        raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @app.function(image=image, gpu=GPU, timeout=4 * 3600, volumes={"/data": vol})
 def run_job(name: str, video_rel: str, args: list) -> str:
-    out = f"/data/out/{name}"
-    rc = subprocess.run(["/opt/venv/bin/python", "/app/cloud/worker.py", f"/data/{video_rel}", "--name", name, "--args-json", json.dumps(args), "--out", out]).returncode
+    out = Path(f"/data/out/{name}"); shutil.rmtree(out, ignore_errors=True); out.mkdir(parents=True)
+    rc = pipeline(f"/data/{video_rel}", name, args, out / "_x")
+    with zipfile.ZipFile(out / "majja_results.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        for f in (out / "_x" / "cloud_run").rglob("*"):
+            if f.is_file(): z.write(f, f.relative_to(out / "_x" / "cloud_run").as_posix())
+    shutil.rmtree(out / "_x", ignore_errors=True)
     vol.commit()
-    print("worker exit code", rc)
+    print("pipeline exit code", rc)
     return f"out/{name}/majja_results.zip"
 
 

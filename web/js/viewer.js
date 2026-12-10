@@ -19,7 +19,7 @@ export async function fetchPly(url, onProgress) {
   return parsePly(all.buffer);
 }
 
-export async function openViewer(canvas, url, { onProgress, flip = false, state = null } = {}) {
+export async function openViewer(canvas, url, { onProgress, flip = false, state = null, wheel = true } = {}) {
   const D = await fetchPly(url, onProgress);
   const R = new Splats(canvas); R.load(D);
   const S = state || newState(flip);
@@ -62,7 +62,7 @@ export async function openViewer(canvas, url, { onProgress, flip = false, state 
       lastMid = mid; lastDist = dist;
     }
   });
-  on("wheel", e => { e.preventDefault(); S.dist = Math.max(0.3, Math.min(30, S.dist * Math.exp(e.deltaY * 0.001))); bump(); }, { passive: false });
+  if (wheel) on("wheel", e => { e.preventDefault(); S.dist = Math.max(0.3, Math.min(30, S.dist * Math.exp(e.deltaY * 0.001))); bump(); }, { passive: false });
 
   return {
     splats: D.n, hasSH: D.hasSH, state: S, reset,

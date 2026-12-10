@@ -1,9 +1,14 @@
-"""Worker for the hosted majja3d app: moves scans between Supabase and Kaggle. Runs in GitHub Actions every ~10 min
+"""Worker for the hosted majja3d app: moves scans between Supabase and a cloud GPU. Runs in GitHub Actions every ~5 min
 (.github/workflows/worker.yml), and can also be run by hand:  python cloud/supabase_worker.py
 
-  uploaded  -> download the video, submit a Kaggle run              -> queued
-  queued / running / fetching -> poll Kaggle; when complete, pull results,
-               upload scan.ply + thumb.jpg to the user's private folder -> done (or failed with a reason)
+GPU backends, in order:
+  Modal  (when MODAL_TOKEN_ID / MODAL_TOKEN_SECRET are set and this month's estimated Modal use is under MAJJA_MODAL_BUDGET_USD,
+          default 25, below the $30 monthly free credit): spawn modal_app.run_scan, which does everything itself
+          (download video, run, upload results, mark done). Starts in seconds, no queue.
+  Kaggle (otherwise): submit a kernel, poll it, pull the results here and upload them.
+
+  uploaded  -> start a run                                    -> queued
+  queued / running / fetching -> poll; when complete, upload alpha clean / alpha / rgb + thumb.jpg -> done (or failed with a reason)
 
 Needs env: SUPABASE_URL, SUPABASE_SERVICE_KEY (service-role key: bypasses row-level security, keep it secret),
 and a Kaggle login (KAGGLE_API_TOKEN, or ~/.kaggle/access_token). Optional: MAJJA_MAX_ACTIVE (default 2).
@@ -20,6 +25,8 @@ H = {"apikey": KEY, "Authorization": f"Bearer {KEY}"}
 MAX_ACTIVE = int(os.environ.get("MAJJA_MAX_ACTIVE", "2"))
 MAX_UPLOAD = 50 * 1024 * 1024 - 256 * 1024          # Supabase free plan: 50 MB per file
 GIVE_UP_H = 11                                       # Kaggle stops a session at 12 h
+MODAL_BUDGET = float(os.environ.get("MAJJA_MODAL_BUDGET_USD", "25"))   # stay under Modal's $30/month free credit
+MODAL_USD_PER_H = float(os.environ.get("MAJJA_MODAL_USD_PER_H", "1.0"))  # L4 GPU + CPU + memory, rounded up
 
 
 def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
@@ -131,22 +138,28 @@ def submit(s):
 
 
 def finish(s):
-    sid, name, uid = s["id"], s["kaggle_name"], s["user_id"]
-    res = kr("pull", name, "--force")
+    res = kr("pull", s["kaggle_name"], "--force")
     if not res.get("ok"):
-        return patch(sid, status="failed", error=f"Could not fetch the result: {res.get('error', '')[:300]}")
-    d = Path(res["results"]); run = d / "cloud_run"
+        return patch(s["id"], status="failed", error=f"Could not fetch the result: {res.get('error', '')[:300]}")
+    publish(s, Path(res["results"]), res.get("exit_code"), extra={"backend": "kaggle"})
+
+
+def publish(s, d, exit_code, extra=None):
+    """d holds *_alpha.ply / *_alpha_clean.ply / *_rgb.ply and cloud_run/ (logs, report.json, poses.json, renders/).
+    Uploads every version to the user's private folder and marks the scan done (or failed with a readable reason)."""
+    sid, uid = s["id"], s["user_id"]
+    d = Path(d); run = d / "cloud_run"
     variants = {"alpha": next(iter(sorted(d.glob("*_alpha.ply"))), None), "alpha_clean": next(iter(sorted(d.glob("*_alpha_clean.ply"))), None),
                 "rgb": next(iter(sorted(d.glob("*_rgb.ply"))), None)}
     variants = {k: v for k, v in variants.items() if v}
-    if not variants or str(res.get("exit_code")) not in ("0", "None"):
+    if not variants or str(exit_code) not in ("0", "None"):
         tail = ""
         lp = run / "pipeline_stdout.log"
         if lp.exists():
             lines = [l.strip() for l in lp.read_text(errors="replace").splitlines() if l.strip()]
             fails = [l for l in lines if "FAILED" in l or "TOO FEW" in l or "ONLY " in l or "NO TARGET" in l]
             tail = (fails[-1] if fails else (lines[-1] if lines else ""))[-400:]
-        return patch(sid, status="failed", error=friendly(tail) or "The pipeline stopped without a reason in its log.")
+        return patch(sid, status="failed", error=friendly(tail) or "The pipeline stopped without a reason in its log.", metrics=extra or {})
     files, total, counts = {}, 0, {}
     for k, src in variants.items():
         tmp = d / f"upload_{k}.ply"; n0, n1 = shrink_ply(src, tmp, MAX_UPLOAD)
@@ -157,7 +170,7 @@ def finish(s):
     if make_thumb(run, d / "thumb.jpg"):
         upload("scans", f"{uid}/{sid}/thumb.jpg", d / "thumb.jpg", "image/jpeg"); thumb = f"{uid}/{sid}/thumb.jpg"
     main = "alpha" if "alpha" in files else next(iter(files))
-    m = {"flip": True, "splats": counts.get(main), "files": files, "counts": counts}
+    m = {"flip": True, "splats": counts.get(main), "files": files, "counts": counts, **(extra or {})}
     try:
         rep = json.loads((run / "report.json").read_text()); m["psnr_core"] = rep["psnr"]["alpha_core_dB"]
         if "rgb_core_dB" in rep["psnr"]: m["psnr_core_rgb"] = rep["psnr"]["rgb_core_dB"]
@@ -177,9 +190,59 @@ def friendly(line):
     return line
 
 
+def modal_ready():
+    return bool(os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET"))
+
+
+def modal_spent_usd():
+    """Estimated Modal use this calendar month (UTC): finished runs by their recorded GPU time, active ones counted as one hour."""
+    month = time.strftime("%Y-%m-01T00:00:00", time.gmtime())
+    secs = 0.0
+    for s in rows(f"select=status,metrics&kaggle_name=like.modal:*&created_at=gte.{month}"):
+        m = s.get("metrics") or {}
+        secs += float(m.get("gpu_seconds") or 0) if s["status"] in ("done", "failed") else 3600.0
+    return secs / 3600 * MODAL_USD_PER_H
+
+
+def submit_modal(s):
+    import modal
+    log("submit (modal)", s["id"], s.get("title"))
+    try:
+        fn = modal.Function.from_name("majja3d", "run_scan")
+        call = fn.spawn({k: s.get(k) for k in ("id", "user_id", "video_path", "title")}, args_for(s.get("settings")))
+        patch(s["id"], status="queued", kaggle_name="modal:" + call.object_id, error=None)
+        return True
+    except Exception as e:  # noqa
+        log("modal submit failed, using Kaggle instead:", e)
+        return False
+
+
+def poll_modal(s):
+    """run_scan updates the row itself; here we only catch runs that died without doing so (timeout, crash, cancelled)."""
+    import modal
+    from modal.exception import FunctionTimeoutError, TimeoutError as ModalTimeout
+    try:
+        modal.FunctionCall.from_id(s["kaggle_name"].split(":", 1)[1]).get(timeout=0)
+    except FunctionTimeoutError:
+        pass                                                   # the run hit its 3 h limit: handled below
+    except (ModalTimeout, TimeoutError):
+        return                                                 # no result yet: still running
+    except Exception as e:  # noqa
+        cur = rows(f"select=status&id=eq.{s['id']}")
+        if cur and cur[0]["status"] not in ("done", "failed"):
+            patch(s["id"], status="failed", error=f"The GPU run stopped: {str(e)[:250]}", metrics={"backend": "modal", "gpu_seconds": 3600})
+        return
+    cur = rows(f"select=status&id=eq.{s['id']}")
+    if cur and cur[0]["status"] not in ("done", "failed"):
+        patch(s["id"], status="failed", error="The GPU run ended without saving a result.", metrics={"backend": "modal", "gpu_seconds": 3600})
+
+
 def main():
     active = rows("select=id,user_id,kaggle_name,status,updated_at,title&status=in.(queued,running,fetching)&order=created_at")
     for s in active:
+        if (s.get("kaggle_name") or "").startswith("modal:"):
+            if modal_ready(): poll_modal(s)
+            continue
         st = kr("status", s["kaggle_name"], timeout=300)
         if not st.get("ok"): log("status error", s["id"], st.get("error")); continue
         age_h = (time.time() - calendar.timegm(time.strptime(s["updated_at"][:19], "%Y-%m-%dT%H:%M:%S"))) / 3600   # Supabase stores UTC
@@ -192,6 +255,13 @@ def main():
     busy = len([s for s in rows("select=id&status=in.(queued,running,fetching)")])
     for s in rows("select=*&status=eq.uploaded&order=created_at"):
         if busy >= MAX_ACTIVE: log("at the limit of", MAX_ACTIVE, "active runs; the rest wait"); break
+        if modal_ready():
+            spent = modal_spent_usd()
+            if spent + MODAL_USD_PER_H <= MODAL_BUDGET and submit_modal(s):
+                busy += 1; continue
+            if spent + MODAL_USD_PER_H > MODAL_BUDGET: log(f"Modal budget reached (~${spent:.2f} of ${MODAL_BUDGET:.0f} this month); using Kaggle")
+        if not os.environ.get("KAGGLE_API_TOKEN") and not (Path.home() / ".kaggle").exists():
+            log("no Kaggle login; scan waits"); break
         submit(s); busy += 1
 
 

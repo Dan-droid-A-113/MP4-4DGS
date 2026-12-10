@@ -113,7 +113,7 @@ void main(){ float d=dot(v_p,v_p); if(d>9.) discard; float a=(u_points>0.5?1.0:e
 
 class Splats {
   constructor(canvas) {
-    this.cv = canvas; this.gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+    this.cv = canvas; this.clear = canvas.dataset.alpha === "1" ? 0 : 1; this.gl = canvas.getContext("webgl2", { antialias: false, alpha: this.clear === 0, preserveDrawingBuffer: true, powerPreference: "high-performance" });
     if (!this.gl) throw new Error("WebGL 2 is not available in this browser");
     const gl = this.gl;
     const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
@@ -145,7 +145,7 @@ class Splats {
     if (!this.sorting && (!this.lastZ || Math.abs(z[0]-this.lastZ[0]) + Math.abs(z[1]-this.lastZ[1]) + Math.abs(z[2]-this.lastZ[2]) > 2e-3 * Math.hypot(...mv.slice(0,3)) || Math.abs(z[3]-this.lastZ[3]) > 0.01)) {
       this.sorting = true; this.lastZ = z; this.worker.postMessage({ m: new Float32Array(z) });
     }
-    gl.viewport(0, 0, W, H); gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.viewport(0, 0, W, H); gl.clearColor(bg[0] * this.clear, bg[1] * this.clear, bg[2] * this.clear, this.clear); gl.clear(gl.COLOR_BUFFER_BIT);
     if (!this.ready) return;
     gl.useProgram(this.prog); gl.bindVertexArray(this.vao);
     gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.DEPTH_TEST);
