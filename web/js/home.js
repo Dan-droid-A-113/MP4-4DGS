@@ -103,7 +103,7 @@ export function renderHome(view, { signedIn, start, demo = false }) {
   // fluid: blue ink that your pointer stirs, and a thin current flowing from the real fingertip to the dotted one
   let fluid = null, raf = 0, visible = true, last = performance.now(), ptr = null, io = null;
   const cv = view.querySelector(".hm-fluid"), roX = view.querySelector("#roX"), roY = view.querySelector("#roY"), roInk = view.querySelector("#roInk");
-  if (!still) { try { fluid = startFluid(cv, { gain: 1.35 }); } catch (e) { console.warn("fluid off:", e); fluid = null; } }
+  if (!still) { try { fluid = startFluid(cv, { gain: 1.35, dyeDiss: 4 }); } catch (e) { console.warn("fluid off:", e); fluid = null; } }
   roInk.textContent = fluid ? "flowing" : still ? "paused" : "off";
   if (fluid) {
     const loop = now => {
@@ -113,8 +113,8 @@ export function renderHome(view, { signedIn, start, demo = false }) {
       const [rx, ry] = tipUv(REAL_TIP), [dx, dy] = tipUv(DOT_TIP);
       const t = now / 1000, ax = dx - rx, ay = (dy - ry) * hero.clientHeight / hero.clientWidth, al = Math.hypot(ax, ay) || 1;
       const e = Math.min(dt * 60, 2);   // emit per unit time, not per frame
-      fluid.splat(rx - 0.002, ry + Math.sin(t * 1.7) * 0.004, ax / al * 14 * e, (ay / al * 14 + Math.sin(t * 2.3) * 5) * e, 0.022 * e);
-      if (Math.random() < 0.03 * e) fluid.splat(rx + (dx - rx) * Math.random(), ry + (dy - ry) * Math.random(), (Math.random() - .5) * 30, (Math.random() - .5) * 30, 0.035);
+      // ink only at the fingertip: a short, weak current that fades before it reaches the other hand
+      fluid.splat(rx - 0.002, ry + Math.sin(t * 1.7) * 0.003, ax / al * 5 * e, (ay / al * 5 + Math.sin(t * 2.3) * 2) * e, 0.016 * e);
       fluid.frame(dt);
     };
     raf = requestAnimationFrame(loop);
@@ -125,11 +125,11 @@ export function renderHome(view, { signedIn, start, demo = false }) {
     roX.textContent = String(Math.round(e.clientX - r.left)).padStart(4, "0"); roY.textContent = String(Math.round(e.clientY - r.top)).padStart(4, "0");
     if (!fluid) return;
     const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
-    if (ptr) { const vx = (x - ptr[0]) * 3000, vy = (y - ptr[1]) * 3000; if (Math.abs(vx) + Math.abs(vy) > 1) fluid.splat(x, y, vx, vy, 0.045); }
+    if (ptr) { const vx = (x - ptr[0]) * 3000, vy = (y - ptr[1]) * 3000; if (Math.abs(vx) + Math.abs(vy) > 1) fluid.splat(x, y, vx, vy, 0); }   // the pointer stirs the ink, it adds none
     ptr = [x, y];
   };
   const onDown = e => { if (!fluid || e.target.closest("a,button")) return; const r = hero.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
-    for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; fluid.splat(x, y, Math.cos(a) * 60, Math.sin(a) * 60, 0.08); } };
+    for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; fluid.splat(x, y, Math.cos(a) * 60, Math.sin(a) * 60, 0); } };
   addEventListener("pointermove", onMove, { passive: true }); hero.addEventListener("pointerdown", onDown);
   const stop = () => { cancelAnimationFrame(raf); io && io.disconnect(); fluid && fluid.destroy(); removeEventListener("pointermove", onMove); };
   return () => { alive = false; stop(); removeEventListener("resize", onResize); document.body.classList.remove("home-open"); };

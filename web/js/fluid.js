@@ -40,12 +40,12 @@ const FS = {
       float a=smoothstep(0.,.35,t); o=vec4(ramp(t)*a,a); }`,
 };
 
-export function startFluid(canvas, { gain = 1.25 } = {}) {
+export function startFluid(canvas, { gain = 1.25, dyeDiss = 1.6 } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
   if (!gl || !gl.getExtension("EXT_color_buffer_float")) return null;
   const small = Math.min(innerWidth, innerHeight) < 700;
   const SIM = small ? 96 : 128, DYE = small ? 384 : 640, ITER = small ? 14 : 20;
-  const P = { velocityDiss: 0.3, dyeDiss: 1.6, pressure: 0.8, curl: 26, radius: 0.0022 };
+  const P = { velocityDiss: 0.3, dyeDiss, pressure: 0.8, curl: 26, radius: 0.0022 };
 
   const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
   const vs = compile(gl.VERTEX_SHADER, VS);
