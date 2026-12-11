@@ -3,7 +3,7 @@
 //   demo:     one sample scan, uploads are simulated so the whole flow can be tried
 // Sign-in is Firebase Auth (Google) whenever FIREBASE_CONFIG is filled in; Supabase then trusts the Firebase
 // ID token (Third-party Auth). Without Firebase, Supabase's own Google sign-in is used; without either, demo.
-import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261211";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261212";
 const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/13.5.0";
 
 export const STATUS = {

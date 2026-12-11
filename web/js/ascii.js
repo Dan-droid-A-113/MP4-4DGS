@@ -11,7 +11,7 @@ export function phosphor(t) {
 }
 const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
 const sampler = () => { const c = document.createElement("canvas"); return [c, c.getContext("2d", { willReadFrequently: true })]; };
-// the dotted hand: a regular lattice of round glyphs inside a clean outline of the hand (assets/dot_mask.png)
+// the left hand: typed from assets/left_hand.jpg (a hand of tiny characters with stars and constellation lines)
 // character cells packed tight: one glyph's advance wide, a little under the font size tall
 export function cellSize(W) {
   const fs = Math.max(9, Math.round(W / 110)), m = document.createElement("canvas").getContext("2d");
@@ -22,10 +22,10 @@ export function cellSize(W) {
 /* Landing: both hands typed out in characters. Cells inside the real hand go on a second canvas above the wordmark,
    so the hand still sits in front of the text. A few cells flicker, like a live terminal, unless motion is reduced. */
 export function asciiHands(bgCanvas, fgCanvas, { still = false } = {}) {
-  let src = null, mask = null, dmask = null, rect = null, G = null, timer = 0, dead = false, lit = [];
+  let src = null, mask = null, left = null, stars = [], rect = null, G = null, timer = 0, dead = false, lit = [];
   const [sc, sx] = sampler();
-  Promise.all([loadImg("assets/bg.jpg"), loadImg("assets/hand_phos.png"), loadImg("assets/dot_mask.png"), document.fonts ? document.fonts.load(`20px ${FONT}`).catch(() => 0) : 0])
-    .then(([a, b, c]) => { src = a; mask = b; dmask = c; draw(); }).catch(e => console.warn("ascii hands:", e));
+  Promise.all([loadImg("assets/bg.jpg"), loadImg("assets/hand_phos.png"), loadImg("assets/left_hand.jpg"), fetch("assets/left_stars.json").then(r => r.json()).catch(() => []), document.fonts ? document.fonts.load(`20px ${FONT}`).catch(() => 0) : 0])
+    .then(([a, b, c, d]) => { src = a; mask = b; left = c; stars = d; draw(); }).catch(e => console.warn("ascii hands:", e));
 
   const grab = (img, cols, rows, cw, ch, solid, filter = "none") => {
     sc.width = cols; sc.height = rows; sx.clearRect(0, 0, cols, rows); sx.filter = filter;
@@ -38,31 +38,30 @@ export function asciiHands(bgCanvas, fgCanvas, { still = false } = {}) {
     const W = bgCanvas.clientWidth, H = bgCanvas.clientHeight, dpr = Math.min(devicePixelRatio || 1, 2);
     const [cw, ch, fs] = cellSize(W), cols = Math.ceil(W / cw), rows = Math.ceil(H / ch);
     const L = grab(src, cols, rows, cw, ch, true), M = grab(mask, cols, rows, cw, ch, false);
-    const Lb = grab(src, cols, rows, cw, ch, true, "blur(1.5px)"), Dm = grab(dmask, cols, rows, cw, ch, true);
-    G = { cols, cw, ch, fs, t: new Float32Array(cols * rows), fg: new Uint8Array(cols * rows), dot: new Uint8Array(cols * rows) };
+    const Lb = grab(src, cols, rows, cw, ch, true, "blur(1.5px)");
+    const Ll = grab(left, cols, rows, cw, ch, true);
+    G = { cols, cw, ch, fs, t: new Float32Array(cols * rows), fg: new Uint8Array(cols * rows) };
     const lum = new Float32Array(cols * rows);
     const Y = (D, i) => (0.2126 * D[i * 4] + 0.7152 * D[i * 4 + 1] + 0.0722 * D[i * 4 + 2]) / 255;
     for (let i = 0; i < lum.length; i++) lum[i] = Y(L, i);
     const inside = i => { const x = (i % cols + 0.5) * cw, y = (Math.floor(i / cols) + 0.5) * ch; return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h; };
     const sorted = Float32Array.from(lum.filter((_, i) => inside(i))).sort(), q = f => sorted[Math.min(sorted.length - 1, Math.floor(f * sorted.length))] || 0;
-    const dotHalo = i => ((i % cols + 0.5) * cw - rect.x) / rect.w < 0.482;
-    const lo = q(0.35), hi = Math.max(lo + 0.05, q(0.995));      // stretch the picture's own range so the hands read clearly
-    const db = Float32Array.from(lum.map((_, i) => Dm[i * 4] > 128 ? Y(Lb, i) : -1)).filter(v => v >= 0).sort();
-    const dlo = db[Math.floor(db.length * 0.05)] || 0, dhi = Math.max(dlo + 0.02, db[Math.floor(db.length * 0.98)] || 1);
+    // left hand: its own range; stars are cells much brighter than their surroundings
+    const lv = []; for (let i = 0; i < lum.length; i++) { const v = Y(Ll, i); if (v > 0.03) lv.push(v); }
+    lv.sort((a, b) => a - b);
+    const llo = lv[Math.floor(lv.length * 0.45)] || 0, lhi = Math.max(llo + 0.05, lv[Math.floor(lv.length * 0.97)] || 1);   // drop the faint background texture
     // the real hand gets its own range and a little sharpening, so its shaded side keeps detail instead of going black
     const fgv = []; for (let i = 0; i < lum.length; i++) if (M[i * 4 + 3] > 128) fgv.push(lum[i] + 0.9 * (lum[i] - Y(Lb, i)));
     fgv.sort((a, b) => a - b);
     const flo = fgv[Math.floor(fgv.length * 0.02)] || 0, fhi = Math.max(flo + 0.05, fgv[Math.floor(fgv.length * 0.99)] || 1);
     for (let i = 0; i < lum.length; i++) {
       G.fg[i] = M[i * 4 + 3] > 128 ? 1 : 0;
-      if (G.fg[i]) { const v = (lum[i] + 0.9 * (lum[i] - Y(Lb, i)) - flo) / (fhi - flo); G.t[i] = 0.2 + 0.8 * Math.pow(Math.max(0, Math.min(1, v)), 0.8); G.dot[i] = 0; continue; }
+      if (G.fg[i]) { const v = (lum[i] + 0.9 * (lum[i] - Y(Lb, i)) - flo) / (fhi - flo); G.t[i] = 0.2 + 0.8 * Math.pow(Math.max(0, Math.min(1, v)), 0.8); continue; }
       if (((i % cols + 0.5) * cw - rect.x) / rect.w > 0.495) { G.t[i] = 0; continue; }   // the real hand lives only on the front layer, so it can move on its own
-      const dm = Dm[i * 4];
-      G.dot[i] = dm > 60 ? (dm > 190 ? 2 : 1) : 0;                       // 2 inside the outline, 1 on its edge
-      const t = !inside(i) ? 0
-        : G.dot[i] ? ((i % cols) % 2 ? 0 : 0.45 + 0.55 * Math.max(0, Math.min(1, (Y(Lb, i) - dlo) / (dhi - dlo))))   // every other column: a square lattice
-        : dotHalo(i) ? 0 : Math.pow(Math.max(0, Math.min(1, (lum[i] - lo) / (hi - lo))), 0.75);
-      G.t[i] = t < 0.06 ? 0 : t;
+      const v = Y(Ll, i);
+      const n = Math.max(0, Math.min(1, (v - llo) / (lhi - llo)));
+      const t = !inside(i) ? 0 : Math.pow(n, 0.95);          // dim inside, bright outline, like the picture
+      G.t[i] = t < 0.07 ? 0 : t;
     }
     for (const cv of [bgCanvas, fgCanvas]) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     G.b = bgCanvas.getContext("2d"); G.f = fgCanvas.getContext("2d");
@@ -70,6 +69,22 @@ export function asciiHands(bgCanvas, fgCanvas, { still = false } = {}) {
     G.b.fillStyle = VOID; G.b.fillRect(0, 0, W, H); G.f.clearRect(0, 0, W, H);
     for (let i = 0; i < G.t.length; i++) cell(i, 0, false);
     lit = [];
+    G.under = [];                                       // cells around each star, repainted before each twinkle so glows don't pile up
+    for (const [sx0, sy0] of stars) {
+      const cx = Math.floor((rect.x + sx0 * rect.w) / cw), cy = Math.floor((rect.y + sy0 * rect.h) / ch);
+      for (let y = cy - 2; y <= cy + 2; y++) for (let x = cx - 3; x <= cx + 3; x++) if (x >= 0 && y >= 0 && x < cols && y < rows) G.under.push(y * cols + x);
+    }
+    drawStars();
+  }
+  // the stars of assets/left_stars.json (found in the picture), one glowing glyph each, twinkling a little
+  function drawStars() {
+    const c = G.b; c.save(); c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = "#f2faff"; c.shadowColor = "rgba(150,205,255,.95)";
+    for (const [sx0, sy0, big] of stars) {
+      const f = Math.round(G.fs * (big === 2 ? 3.4 : 1.9) * (still ? 1 : 0.85 + 0.3 * Math.random()));
+      c.font = `${f}px ${FONT}`; c.shadowBlur = big === 2 ? 18 : 8;
+      c.fillText(big === 2 ? "*" : "+", rect.x + sx0 * rect.w, rect.y + sy0 * rect.h);
+    }
+    c.restore();
   }
   function cell(i, jit, wipe) {
     const t = Math.max(0, Math.min(1, G.t[i] + jit)), x = (i % G.cols) * G.cw, y = Math.floor(i / G.cols) * G.ch, fg = G.fg[i];
@@ -77,11 +92,13 @@ export function asciiHands(bgCanvas, fgCanvas, { still = false } = {}) {
     if (fg || wipe) { c.fillStyle = VOID; c.fillRect(x, y, G.cw, G.ch); }   // hand cells are solid so the wordmark stays behind
     if (t < 0.035) return;
     c.fillStyle = phosphor(0.35 + 0.65 * t);
-    c.fillText(G.dot[i] ? (G.dot[i] === 2 ? "o" : ".") : glyph(t), x, y - (G.fs - G.ch) / 2);
+    c.fillText(glyph(t), x, y - (G.fs - G.ch) / 2);
   }
   if (!still) timer = setInterval(() => {
     if (!G || document.hidden) return;
     for (const i of lit) cell(i, 0, true);
+    for (const i of G.under) cell(i, 0, true);
+    drawStars();
     lit = [];
     const n = Math.max(8, Math.round(G.t.length * 0.003));
     for (let k = 0; k < n; k++) { const i = (Math.random() * G.t.length) | 0; if (G.t[i] > 0.08) { lit.push(i); cell(i, (Math.random() - 0.4) * 0.25, true); } }

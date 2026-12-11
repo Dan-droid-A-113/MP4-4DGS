@@ -1,7 +1,7 @@
 // Interactive splat view: orbit / pan / zoom with mouse and touch. Two views can share one camera state (compare mode):
 // pass the same `state` object to both and every move redraws both.
-import { M4, parsePly, Splats } from "./splat.js?v=20261211";
-import { asciiOverlay } from "./ascii.js?v=20261211";
+import { M4, parsePly, Splats } from "./splat.js?v=20261212";
+import { asciiOverlay } from "./ascii.js?v=20261212";
 
 const FOV = 50 * Math.PI / 180;
 export const BGS = [["Black", [0, 0, 0]], ["Gray", [0.16, 0.16, 0.17]], ["White", [1, 1, 1]]];
