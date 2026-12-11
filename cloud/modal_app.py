@@ -47,7 +47,10 @@ else:
 
 # a small CPU image for the upload poller: no GPU, no weights
 poll_image = (modal.Image.debian_slim(python_version="3.12").pip_install("requests", "numpy", "pillow", "modal")
-              .add_local_file(HERE / "supabase_worker.py", "/root/cloud/supabase_worker.py")) if modal.is_local() else modal.Image.debian_slim()
+              .add_local_file(HERE / "supabase_worker.py", "/root/cloud/supabase_worker.py")
+              .add_local_file(HERE / "make_web_schema.py", "/root/cloud/make_web_schema.py")       # option whitelist for new scans
+              .add_local_file(HERE.parent / "ui" / "majja3d" / "server.py", "/root/ui/majja3d/server.py")) \
+    if modal.is_local() else modal.Image.debian_slim()
 
 app = modal.App("majja3d")
 
