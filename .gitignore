@@ -70,3 +70,4 @@ PUSH.bat
 .commit_msg.txt
 # web app pictures (the hosted site needs them)
 !web/assets/*.png
+!web/assets/*.jpg
