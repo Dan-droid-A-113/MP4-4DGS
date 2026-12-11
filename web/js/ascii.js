@@ -49,9 +49,15 @@ export function asciiHands(bgCanvas, fgCanvas, { still = false } = {}) {
     const lo = q(0.35), hi = Math.max(lo + 0.05, q(0.995));      // stretch the picture's own range so the hands read clearly
     const db = Float32Array.from(lum.map((_, i) => Dm[i * 4] > 128 ? Y(Lb, i) : -1)).filter(v => v >= 0).sort();
     const dlo = db[Math.floor(db.length * 0.05)] || 0, dhi = Math.max(dlo + 0.02, db[Math.floor(db.length * 0.98)] || 1);
+    // the real hand gets its own range and a little sharpening, so its shaded side keeps detail instead of going black
+    const fgv = []; for (let i = 0; i < lum.length; i++) if (M[i * 4 + 3] > 128) fgv.push(lum[i] + 0.9 * (lum[i] - Y(Lb, i)));
+    fgv.sort((a, b) => a - b);
+    const flo = fgv[Math.floor(fgv.length * 0.02)] || 0, fhi = Math.max(flo + 0.05, fgv[Math.floor(fgv.length * 0.99)] || 1);
     for (let i = 0; i < lum.length; i++) {
       G.fg[i] = M[i * 4 + 3] > 128 ? 1 : 0;
-      const dm = G.fg[i] ? 0 : Dm[i * 4];
+      if (G.fg[i]) { const v = (lum[i] + 0.9 * (lum[i] - Y(Lb, i)) - flo) / (fhi - flo); G.t[i] = 0.2 + 0.8 * Math.pow(Math.max(0, Math.min(1, v)), 0.8); G.dot[i] = 0; continue; }
+      if (((i % cols + 0.5) * cw - rect.x) / rect.w > 0.495) { G.t[i] = 0; continue; }   // the real hand lives only on the front layer, so it can move on its own
+      const dm = Dm[i * 4];
       G.dot[i] = dm > 60 ? (dm > 190 ? 2 : 1) : 0;                       // 2 inside the outline, 1 on its edge
       const t = !inside(i) ? 0
         : G.dot[i] ? ((i % cols) % 2 ? 0 : 0.45 + 0.55 * Math.max(0, Math.min(1, (Y(Lb, i) - dlo) / (dhi - dlo))))   // every other column: a square lattice

@@ -1,5 +1,5 @@
-import { startFluid } from "./fluid.js?v=20261210";
-import { asciiHands } from "./ascii.js?v=20261210";
+import { startFluid } from "./fluid.js?v=20261211";
+import { asciiHands } from "./ascii.js?v=20261211";
 // Landing page: the phosphor hands with blue ink flowing between the fingertips, a scanner HUD, and a short dossier.
 
 const STEPS = [
@@ -91,7 +91,7 @@ export function renderHome(view, { signedIn, start, demo = false }) {
   const place = () => {
     const W = hero.clientWidth, Hh = hero.clientHeight;
     if (W / Hh >= 1.15) { const sc = Math.max(W / IMG.w, Hh / IMG.h); rect = { w: IMG.w * sc, h: IMG.h * sc }; rect.x = (W - rect.w) / 2; rect.y = (Hh - rect.h) / 2; }
-    else { rect = { w: W * 1.9 }; rect.h = rect.w * IMG.h / IMG.w; rect.x = W * .5 - .48 * rect.w; rect.y = Hh * .40 - .515 * rect.h; }
+    else { rect = { w: W * 2.3 }; rect.h = rect.w * IMG.h / IMG.w; rect.x = W * .5 - .48 * rect.w; rect.y = Hh * .44 - .515 * rect.h; }
     art.place(rect);
     const cx = rect.x + (REAL_TIP[0] + DOT_TIP[0]) / 2 * rect.w, cy = rect.y + (REAL_TIP[1] + DOT_TIP[1]) / 2 * rect.h;
     ret.style.left = cx + "px"; ret.style.top = cy + "px";
@@ -99,6 +99,32 @@ export function renderHome(view, { signedIn, start, demo = false }) {
   };
   const onResize = () => { place(); fit(); };
   addEventListener("resize", onResize); place();
+
+  // 3D: each hand turns a little toward the pointer (or the phone's tilt), pivoting where it leaves the picture,
+  // the real hand more than the dotted one, so they sit at different depths
+  const bgC = view.querySelector(".hm-bg"), fgC = view.querySelector(".hm-fg");
+  const tilt = { x: 0, y: 0, tx: 0, ty: 0, lastInput: -1e9, raf: 0 };
+  const pivots = () => {
+    bgC.style.transformOrigin = `${rect.x}px ${rect.y + 0.42 * rect.h}px`;              // dotted hand: its wrist at the picture's left edge
+    fgC.style.transformOrigin = `${rect.x + rect.w}px ${rect.y + 0.40 * rect.h}px`;     // real hand: its arm at the right edge
+  };
+  const aim = (nx, ny) => { tilt.tx = Math.max(-1, Math.min(1, nx)); tilt.ty = Math.max(-1, Math.min(1, ny)); tilt.lastInput = performance.now(); };
+  const onTiltMove = e => { const r = hero.getBoundingClientRect(); if (e.clientY < r.top || e.clientY > r.bottom) return;
+    aim((e.clientX - r.left) / r.width * 2 - 1, (e.clientY - r.top) / r.height * 2 - 1); };
+  const onOrient = e => { if (e.gamma == null) return; aim(e.gamma / 30, (e.beta - 45) / 30); };
+  const tiltLoop = now => {
+    if (!alive) return; tilt.raf = requestAnimationFrame(tiltLoop);
+    if (now - tilt.lastInput > 2500) { tilt.tx = Math.sin(now / 2600) * 0.45; tilt.ty = Math.sin(now / 3700) * 0.3; }   // idle: a slow drift
+    tilt.x += (tilt.tx - tilt.x) * 0.07; tilt.y += (tilt.ty - tilt.y) * 0.07;
+    const k = innerWidth < 720 ? 0.7 : 1;
+    fgC.style.transform = `perspective(900px) rotateY(${(-tilt.x * 14 * k).toFixed(2)}deg) rotateX(${(tilt.y * 9 * k).toFixed(2)}deg) translate3d(${(tilt.x * 10).toFixed(1)}px, ${(tilt.y * 6).toFixed(1)}px, 0)`;
+    bgC.style.transform = `perspective(900px) rotateY(${(-tilt.x * 9 * k).toFixed(2)}deg) rotateX(${(tilt.y * 6 * k).toFixed(2)}deg) translate3d(${(tilt.x * 4).toFixed(1)}px, ${(tilt.y * 3).toFixed(1)}px, 0)`;
+  };
+  if (!still) {
+    pivots(); addEventListener("resize", pivots);
+    addEventListener("pointermove", onTiltMove, { passive: true }); addEventListener("deviceorientation", onOrient);
+    tilt.raf = requestAnimationFrame(tiltLoop);
+  }
 
   // fluid: blue ink that your pointer stirs, and a thin current flowing from the real fingertip to the dotted one
   let fluid = null, raf = 0, visible = true, last = performance.now(), ptr = null, io = null;
@@ -126,6 +152,6 @@ export function renderHome(view, { signedIn, start, demo = false }) {
   const onDown = e => { if (!fluid || e.target.closest("a,button")) return; const r = hero.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
     for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; fluid.splat(x, y, Math.cos(a) * 60, Math.sin(a) * 60, 0.08); } };
   addEventListener("pointermove", onMove, { passive: true }); hero.addEventListener("pointerdown", onDown);
-  const stop = () => { cancelAnimationFrame(raf); io && io.disconnect(); fluid && fluid.destroy(); removeEventListener("pointermove", onMove); };
+  const stop = () => { cancelAnimationFrame(raf); io && io.disconnect(); fluid && fluid.destroy(); removeEventListener("pointermove", onMove); cancelAnimationFrame(tilt.raf); removeEventListener("pointermove", onTiltMove); removeEventListener("deviceorientation", onOrient); removeEventListener("resize", pivots); };
   return () => { alive = false; stop(); art.destroy(); removeEventListener("resize", onResize); document.body.classList.remove("home-open"); };
 }
