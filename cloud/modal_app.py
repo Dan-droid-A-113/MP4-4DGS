@@ -36,6 +36,9 @@ if modal.is_local():
         # weights baked in (CorridorKey + 3 foundation models at pinned revisions, about 5 GB); code is added after, so edits don't refetch them
         .add_local_dir(ROOT / "scripts", f"{APP}/scripts", copy=True)
         .run_commands(f"cd {APP} && python scripts/download_weights.py")
+        # X11 libraries pycolmap's C++ core links against (missing from the CUDA base image); check the import at build time
+        .apt_install("libsm6", "libxext6", "libxrender1", "libice6")
+        .run_commands("python -c \"import pycolmap; print('pycolmap', pycolmap.__version__)\"")
         .add_local_file(ROOT / "infer.py", f"{APP}/infer.py")
         .add_local_dir(ROOT / "corridorkey", f"{APP}/corridorkey", ignore=["**/__pycache__"])
         .add_local_dir(ROOT / "tools", f"{APP}/tools", ignore=["**/__pycache__", "*.bat", "*.exe"])
