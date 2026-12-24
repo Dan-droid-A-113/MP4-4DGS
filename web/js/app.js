@@ -1,9 +1,10 @@
-import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261212";
-import { openViewer, newState, BGS } from "./viewer.js?v=20261212";
-import { renderHome } from "./home.js?v=20261212";
-import { startFluid } from "./fluid.js?v=20261212";
-import { shrinkVideo } from "./shrink.js?v=20261212";
-import { LIMITS } from "./config.js?v=20261212";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261225";
+import { openViewer, newState, BGS } from "./viewer.js?v=20261225";
+import { renderHome, PIPELINE } from "./home.js?v=20261225";
+import { startFluid } from "./fluid.js?v=20261225";
+import { shrinkVideo } from "./shrink.js?v=20261225";
+import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261225";
+import { adminUrl, fetchDashboard, dashboardHtml } from "./admin.js?v=20261225";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -28,6 +29,14 @@ function paintUser(u) {
   $("#top").hidden = !u; $("#demopill").hidden = !(api.demo || api.demoData); $("#demopill").lastChild.textContent = api.demo ? "Demo mode" : "Uploads off";
   const img = $("#navAvatar"); $("#navName").textContent = u ? u.name : "";
   if (u && u.avatar) { img.src = u.avatar; img.hidden = false; } else img.hidden = true;
+  const o = ownerOf(u); o.then(url => { if (owner.url === o) $("#navAdmin").hidden = !url; });
+}
+// The owner's dashboard exists only for the owner: its address opens with the owner's e-mail and nobody else's (admin.js).
+let owner = { id: null, url: Promise.resolve(null) };
+function ownerOf(u) {
+  const id = u ? u.id + "|" + u.email : null;
+  if (owner.id !== id) owner = { id, url: u ? adminUrl(u.email, ADMIN_LOCK) : Promise.resolve(null) };
+  return owner.url;
 }
 /* dossier pieces (see DESIGN.md) */
 const code = s => { let h = 0; for (const c of String(s.id || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return ((s.title || "X").trim()[0] || "X").toUpperCase().replace(/[^A-Z0-9]/, "X") + "-" + String(h % 90 + 10); };
@@ -40,32 +49,73 @@ const subjOf = s => s.settings?.subject === "person" ? "Person" : s.settings?.va
 const qualOf = s => ({ quick: "Smoke test", fast: "Quick", balanced: "Standard", high: "High" })[s.settings?.quality || "balanced"] || s.settings?.quality;
 const runsOn = s => (s.kaggle_name || "").startsWith("modal:") ? "Modal GPU" : s.kaggle_name ? "Kaggle GPU" : "Cloud GPU";
 const panel = (title, body, { tag = "", cls = "", h = "h2" } = {}) => `<section class="panel ${cls}"><div class="p-hd"><${h}>${title}</${h}>${tag ? `<span class="p-tag">${tag}</span>` : ""}</div>${body}</section>`;
+const pad2 = n => String(n).padStart(2, "0"), num = n => Number(n).toLocaleString("en-US");
+const CURSOR = '<span class="cursor" aria-hidden="true">_</span>';
+const LOADING = `<div class="wrap"><div class="boot" role="status"><p class="boot-t">Reading file${CURSOR}</p></div></div>`;
+const notice = (title, text, tone = "") => `<div class="notice ${tone}" role="status"><h3><i class="led"></i>${esc(title)}</h3><p>${esc(text)}</p></div>`;
+
+/* ---------------- live progress and holds ----------------
+   While a scan runs, the GPU worker keeps metrics.progress current: { stage, index, of, step, steps, arm, at }.
+   Older runs have no such report; they show the six coarse steps only. */
+const liveOf = s => { const p = s.status === "running" && s.metrics && s.metrics.progress; return p && PIPELINE.some(x => x[0] === p.stage) ? p : null; };
+const BASE = { uploading: .02, uploaded: .05, queued: .08, running: .1, fetching: .96, done: 1 };
+function progressOf(s) {   // how far along the whole job is (0 to 1) and what to call this moment
+  const st = STATUS[s.status] || STATUS.failed, p = liveOf(s);
+  if (!p) return { frac: BASE[s.status] ?? 0, label: st.label, live: false, detail: "" };
+  const i = PIPELINE.findIndex(x => x[0] === p.stage);
+  let w = PIPELINE.slice(0, i).reduce((t, x) => t + x[3], 0), detail = "";
+  if (p.stage === "train" && p.step != null) {   // two versions are trained one after the other: alpha, then RGB
+    if (p.steps) w += PIPELINE[i][3] * Math.min(1, ((p.arm === 2 ? 1 : 0) + Math.min(1, p.step / p.steps)) / 2);
+    detail = `${p.arm === 2 ? "RGB" : "Alpha"} version · step ${num(p.step)}${p.steps ? " of " + num(p.steps) : ""}`;
+  }
+  return { frac: BASE.running + (BASE.fetching - BASE.running) * Math.min(1, w), label: PIPELINE[i][1], live: true, index: i, detail, at: p.at };
+}
+const minsSince = iso => iso ? Math.max(0, (Date.now() - new Date(iso)) / 60000) : 0;
+const span = m => m < 90 ? Math.round(m) + " min" : (m / 60).toFixed(m < 600 ? 1 : 0) + " h";
+function holdOf(s) {   // a scan that has sat in one state for longer than it should: say so, and say what happens next
+  const m = minsSince(s.updated_at || s.created_at), p = liveOf(s);
+  if (s.status === "uploading" && m > 30) return { tag: "Upload stopped", title: "This upload did not finish", text: "The tab was closed or the connection dropped part-way. Delete this scan and upload the video again." };
+  if (s.status === "uploaded" && m > 10) return { tag: "On hold", title: `Not picked up for ${span(m)}`, text: "New uploads are normally picked up within 2 minutes. A wait this long usually means the GPU service can't be reached, is paused, or is out of free credit. Your video is safe and the run starts by itself when the service is back, so there is no need to upload again." };
+  if (s.status === "queued" && m > 15) return { tag: "On hold", title: `No GPU for ${span(m)}`, text: "A run was requested but no GPU has started it yet. It starts by itself when one is free." };
+  if (s.status === "running" && p && p.at && minsSince(p.at) > 20) return { tag: "Quiet", title: `No report from the GPU for ${span(minsSince(p.at))}`, text: `The run last reported during "${PIPELINE.find(x => x[0] === p.stage)[1]}". A run that has died is marked failed within a few minutes; until then it may simply be on a slow step.` };
+  if (s.status === "running" && !p && m > 200) return { tag: "Overdue", title: "Past the 3 hour limit", text: "This run should have ended by now. It is marked failed at the next check; then press Start again." };
+  if (s.status === "fetching" && m > 20) return { tag: "On hold", title: `Saving for ${span(m)}`, text: "Saving normally takes a minute or two. If the run died here it is marked failed at the next check." };
+  return null;
+}
+const sigOf = s => { const pr = progressOf(s), h = holdOf(s); return [s.status, s.title, Math.round(pr.frac * 100), pr.label, pr.detail, h ? h.title : "", s.error || "", s.thumb_path || "", pr.at ? Math.floor(minsSince(pr.at)) : ""].join("|"); };
 
 function leaveViewer() { stopLoop(); for (const v of viewers) v && v.destroy(); viewers = []; document.body.classList.remove("viewer-open"); }
 
 /* ---------------- router ---------------- */
-let routed = 0;
+let routed = 0, gen = 0;      // gen counts page renders: anything that finishes after the page changed checks it and stops
 async function route() {
-  await render();
+  const g = ++gen;
+  await render(g);
+  if (g !== gen) return;      // a newer navigation took over while this page was loading
   const t = view.querySelector("h1, .vtitle");
   document.title = (t && !document.body.classList.contains("home-open") ? t.textContent.trim() + " · " : "") + "majja3d";
   if (routed++) view.focus({ preventScroll: true });
 }
-async function render() {
+async function render(g) {
   clearInterval(poll); leaveViewer(); stopHome(); stopHome = () => {}; window.scrollTo(0, 0);
   const u = api.user(); paintUser(u);
   const [, page, id] = (location.hash || (u ? "#/scans" : "#/home")).split("/");
   bgFluid(!!u && page !== "home" && page !== "scan");
   if (!u || page === "home") return home(u);
+  // the page paints once its data is in; if that takes a moment, say so instead of leaving the last page (or nothing) on screen
+  const old = view.firstElementChild; if (old) old.setAttribute("data-old", "");
+  const wait = setTimeout(() => { if (g === gen && (!view.firstElementChild || view.querySelector(":scope > [data-old]"))) view.innerHTML = LOADING; }, 250);
   try {
     if (page === "upload") return await upload();
     if (page === "profile") return await profile();
+    if (page === "admin") return await admin();
     if (page === "scan" && id) return await scan(decodeURIComponent(id));
     return await scans();
   } catch (e) {
+    if (g !== gen) return;
     view.innerHTML = `<div class="wrap"><div class="empty"><h1>Something went wrong</h1><p>${esc(e.message || e)}</p><button class="btn" id="again">Try again</button></div></div>`;
     $("#again").onclick = route;
-  }
+  } finally { clearTimeout(wait); }
 }
 addEventListener("hashchange", route);
 
@@ -104,7 +154,8 @@ function home(u) {
 /* ---------------- scans: subjects on file ---------------- */
 async function scans() {
   setNav("scans");
-  const all = await api.list();
+  const g = gen, all = await api.list();
+  if (g !== gen) return;
   const inprog = all.filter(working), rest = all.filter(s => !working(s));
   view.innerHTML = `
   <div class="wrap">
@@ -119,17 +170,29 @@ async function scans() {
         ? `<div class="empty"><p>Nothing here yet. Uploads open once scan storage is connected; until then you can look through every setting on the New scan page.</p><a class="btn" href="#/upload">See the settings</a></div>`
         : `<div class="empty"><p>Film one slow loop, 10 to 60 seconds, around an object or a person. Then upload it here.</p><a class="btn primary" href="#/upload">Start a scan</a></div>`)}
   </div>`;
-  for (const [gid, list] of [["#g1", inprog], ["#g2", rest]]) { const g = $(gid); if (g) for (const s of list) g.append(await card(s)); }
+  const els = new Map(), sigs = new Map();
+  for (const [gid, list] of [["#g1", inprog], ["#g2", rest]]) {
+    const box = $(gid); if (!box) continue;
+    for (const s of list) { const c = await card(s); if (g !== gen) return; box.append(c); els.set(s.id, c); sigs.set(s.id, sigOf(s)); }
+  }
+  // while anything is in progress: redraw only the cards that changed; rebuild the page when a scan changes group, appears or goes
   if (inprog.length) poll = setInterval(async () => {
-    const now = await api.list();
-    if (now.map(x => x.id + x.status).join() !== all.map(x => x.id + x.status).join()) { clearInterval(poll); scans(); }
+    let now; try { now = await api.list(); } catch { return; }      // a dropped request: try again at the next tick
+    if (g !== gen) return;
+    if (now.length !== all.length || now.some((x, i) => x.id !== all[i].id || working(x) !== working(all[i]))) { clearInterval(poll); return scans(); }
+    for (const s of now) {
+      if (sigOf(s) === sigs.get(s.id)) continue;
+      const c = await card(s); if (g !== gen) return;
+      els.get(s.id).replaceWith(c); els.set(s.id, c); sigs.set(s.id, sigOf(s));
+    }
   }, api.demo || api.demoData ? 1500 : 12000);
 }
+const SCOPE_WORD = { uploading: "Uplink", uploaded: "In line", queued: "GPU wait", running: "Building", fetching: "Saving" };
 async function card(s) {
   const c = document.createElement("article"); c.className = "panel file";
   const thumb = s.thumb_path ? await api.thumbUrl(s) : "";
   const m = s.metrics || {}, st = STATUS[s.status] || STATUS.failed, href = "#/scan/" + encodeURIComponent(s.id);
-  const f = fidelity(m.psnr_core);
+  const f = fidelity(m.psnr_core), busy = working(s), pr = progressOf(s), hold = busy ? holdOf(s) : null;
   const body = s.status === "done" ? rowsHtml([
       ["Name", esc(s.title || "Untitled scan")],
       ["Captured", esc(dmy(s.created_at))],
@@ -137,11 +200,19 @@ async function card(s) {
       ["Core PSNR", m.psnr_core ? Number(m.psnr_core).toFixed(2) + " dB" : "–"],
       ["Fidelity", `<span title="From core PSNR: 30 dB and up is three, 26 dB and up is two">${pips(f)}</span>`],
     ])
-    : s.status === "failed" ? rowsHtml([["Name", esc(s.title || "Untitled scan")], ["Started", esc(dmy(s.created_at))], ["Status", `<span class="bad">Stopped</span>`]]) + `<p class="file-err">${esc(s.error || "The scan stopped without a reason.")}</p>`
-    : rowsHtml([["Name", esc(s.title || "Untitled scan")], ["Started", esc(ago(s.created_at))], ["Stage", `${st.step + 1} of ${STEPS.length}`], ["Progress", blocks((st.step + 1) / STEPS.length, 10)]]);
+    : s.status === "failed" ? rowsHtml([["Name", esc(s.title || "Untitled scan")], ["Started", esc(dmy(s.created_at))], ["Status", `<span class="bad">Stopped</span>`]]) + `<p class="file-err">${esc(whyOf(s) || "The scan stopped without a reason.")}</p>`
+    : rowsHtml([["Name", esc(s.title || "Untitled scan")], ["Started", esc(ago(s.created_at))],
+        ["Stage", pr.live ? `${esc(pr.label)}<small>${pr.index + 1} of ${PIPELINE.length}${pr.detail ? " · " + esc(pr.detail.split(" · ").pop()) : ""}</small>` : `${esc(st.label)}<small>step ${st.step + 1} of ${STEPS.length}</small>`],
+        ["Progress", blocks(pr.frac, 10)]]);
+  // no picture yet: a scope readout in its place (how far, which stage, or that the scan is on hold)
+  const failed = s.status === "failed", cut = failed ? PIPELINE.find(x => x[0] === m.stopped_at) : null;
+  const scope = () => `<a class="file-img scope${hold ? " hold" : failed ? " stop" : ""}" href="${href}" aria-label="Open ${esc(s.title || "scan")}">
+      <span class="sc-c sc-tl">${failed ? "Run stopped" : pr.live ? `Stage ${pad2(pr.index + 1)}/${PIPELINE.length}` : `Step ${pad2(st.step + 1)}/${pad2(STEPS.length)}`}</span><span class="sc-c sc-tr">${esc(runsOn(s))}</span>
+      <span class="sc-big">${failed ? "Stop" : hold ? "Hold" : pr.live ? `${Math.round(pr.frac * 100)}<i>%</i>` : esc(SCOPE_WORD[s.status] || st.label)}</span>
+      <span class="sc-lbl">${failed ? (cut ? "At " + esc(cut[1]) : "No scan was made") : hold ? esc(hold.title) : esc(pr.label) + CURSOR}</span></a>`;
   c.innerHTML = `
-    <div class="p-hd"><h3>Subject ${esc(code(s))}</h3><span class="p-tag ${s.status === "done" ? "ok" : s.status === "failed" ? "bad" : "run"}"><i class="led"></i>${esc(st.label)}</span></div>
-    <a class="file-img" href="${href}" aria-label="Open ${esc(s.title || "scan")}">${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy">` : `<span>${esc(st.label)}</span>`}</a>
+    <div class="p-hd"><h3>Subject ${esc(code(s))}</h3><span class="p-tag ${s.status === "done" ? "ok" : s.status === "failed" ? "bad" : hold ? "warn" : "run"}"><i class="led"></i>${esc(hold ? hold.tag : st.label)}</span></div>
+    ${busy || failed ? scope() : `<a class="file-img" href="${href}" aria-label="Open ${esc(s.title || "scan")}">${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy">` : `<span>${esc(st.label)}</span>`}</a>`}
     ${body}
     <div class="p-ft">${s.status === "done" ? `<a class="btn sm" href="${href}">View 3D</a>` : `<a class="btn sm" href="${href}">${s.status === "failed" ? "View details" : "View progress"}</a>`}<span class="sp"></span><button class="btn sm danger" data-del>Delete</button></div>`;
   c.querySelector("[data-del]").onclick = () => removeScan(s);
@@ -216,7 +287,8 @@ document.addEventListener("click", e => { const t = e.target.closest(".info[data
 
 async function upload() {
   setNav("upload");
-  await loadSchema(); resetValues();
+  const g = gen; await loadSchema(); if (g !== gen) return;
+  resetValues();
   view.innerHTML = `
   <div class="wrap">
     <div class="page-hd">
@@ -237,6 +309,12 @@ async function upload() {
               <span class="btn">Choose file</span>
             </div>
           </label>
+          <ol class="tips" aria-label="Filming notes">
+            <li><b>One slow loop</b><span>Walk all the way round. Fast moves blur the frames.</span></li>
+            <li><b>Fill the frame</b><span>Keep the subject centred and large in the picture.</span></li>
+            <li><b>Same surroundings</b><span>The camera path is worked out from the background.</span></li>
+            <li><b>Even light</b><span>No flash. Shiny or see-through things scan poorly.</span></li>
+          </ol>
         </section>
 
         <section class="panel">
@@ -463,7 +541,8 @@ async function upload() {
 /* ---------------- one scan (the laptop app's viewer, with Compare) ---------------- */
 async function scan(id) {
   setNav("scans");
-  const s = await api.get(id);
+  const g = gen, s = await api.get(id);
+  if (g !== gen) return;
   if (!s) { view.innerHTML = `<div class="wrap"><div class="empty"><h1>Scan not found</h1><p>It may have been deleted, or it belongs to another account.</p><a class="btn" href="#/scans">Back to scans</a></div></div>`; return; }
   if (s.status !== "done") return workPage(s);
 
@@ -545,52 +624,82 @@ async function scan(id) {
   $("#del").onclick = () => removeScan(s);
   press(); await load(0);
 }
+const LEAD = {
+  uploading: "Your video is on its way to your private space. Keep this tab open until the upload finishes.",
+  uploaded: "Your video is uploaded and in line for a cloud GPU. You can close this tab; the scan shows up in Scans when it's ready.",
+  queued: "A GPU has been asked for. You can close this tab; the scan shows up in Scans when it's ready.",
+  running: "Building on a cloud GPU. You can close this tab; the scan keeps going and shows up in Scans when it's ready.",
+  fetching: "The run is finished and the three versions of your scan are being saved.",
+  failed: "This scan stopped. You can start it again with the same video and settings.",
+  reshoot: "This video can't be turned into a scan. Starting it again would stop at the same place: film it again and upload the new video.",
+};
+// A run that stops while reading or checking the video fails the same way every time: the fix is a new video, not another try.
+const reshootOf = s => s.status === "failed" && (["extract", "preflight"].includes((s.metrics || {}).stopped_at) || /pre-?flight|can't be used/i.test(s.error || ""));
+// Scans that failed before the worker wrote plain reasons still carry a raw log line.
+const whyOf = s => /pre-flight check failed/i.test(s.error || "") ? "This video didn't pass the check that runs before the slow stages: the camera moved too fast between frames, or hardly moved at all. Film it again, moving slowly and smoothly around the subject."
+  : (s.error || "").replace(/^\[\d\d:\d\d:\d\d\]\s*/, "");
 function workPage(s) {
-  const st = STATUS[s.status] || STATUS.failed, failed = s.status === "failed";
-  const idx = failed ? -1 : st.step;
-  const t0 = new Date(s.created_at).getTime();
+  const g = gen, t0 = new Date(s.created_at).getTime();
   view.innerHTML = `
   <div class="wrap">
     <div class="page-hd">
       <div><p class="eyebrow">Subject ${esc(code(s))} · ${esc(subjOf(s))} · ${esc(qualOf(s))}</p><h1>${esc(s.title || "Untitled scan")}</h1></div>
-      <p class="lead">${failed ? "This scan stopped. You can start it again with the same video and settings." : "Building on a cloud GPU. You can close this tab; the scan keeps going and shows up in Scans when it's ready."}</p>
+      <p class="lead" id="wkLead"></p>
     </div>
-    <div class="grid">
-      <div class="stack">
-        ${panel(failed ? "Run log · stopped" : "Run log", `
-          <ol class="log">${STEPS.map((n, i) => `<li class="${i < idx ? "done" : i === idx ? "now" : ""}"><span class="lm" aria-hidden="true"></span><span class="ln">${String(i + 1).padStart(2, "0")}</span><span class="lt">${esc(n)}</span><span class="ls">${i < idx ? "Done" : i === idx ? `Now<span class="cursor" aria-hidden="true">_</span>` : ""}</span></li>`).join("")}</ol>
-          <div class="pad">${failed ? `<p class="help bad">${esc(s.error || "No reason was recorded.")}</p>` : `${blocks(Math.max(idx, 0) / (STEPS.length - 1), 24)}<p class="help">${esc(waitText(s.status))}</p>`}</div>`,
-          { tag: failed ? `<span class="bad">Stopped</span>` : `<span id="elapsed">00:00:00</span>` })}
-      </div>
-      <aside class="aside">
-        ${panel("Run sheet", rowsHtml([
-          ["Status", `<span class="${failed ? "bad" : "run"}">${esc(st.label)}</span>`],
-          ["Started", esc(dmy(s.created_at))],
-          ["Video", mb(s.video_bytes)],
-          ["Subject", esc(subjOf(s))],
-          ["Quality", esc(qualOf(s))],
-          ["Outputs", "Alpha clean · alpha · RGB"],
-          ["Runs on", esc(runsOn(s))],
-        ]) + `<div class="pad btn-col">${failed ? `<button class="btn primary big" id="retry">Start again</button>` : ""}<a class="btn" href="#/scans">Back to scans</a><button class="btn danger" id="del">Delete scan</button></div>`, { cls: "sheet" })}
-      </aside>
-    </div>
+    <div class="grid"><div class="stack" id="wkLog"></div><aside class="aside" id="wkSheet"></aside></div>
   </div>`;
-  $("#del").onclick = () => removeScan(s);
-  const r = $("#retry"); if (r) r.onclick = async () => { await api.retry(s.id); toast("Started again."); route(); };
-  if (!failed) {
-    const tick = () => { const e = $("#elapsed"); if (!e) return; const d = Math.max(0, (Date.now() - t0) / 1000); e.textContent = [d / 3600, d / 60 % 60, d % 60].map(x => String(Math.floor(x)).padStart(2, "0")).join(":"); };
-    tick(); const tk = setInterval(() => { if (!$("#elapsed")) return clearInterval(tk); tick(); }, 1000);
-    poll = setInterval(async () => { const n = await api.get(s.id); if (!n || n.status !== s.status) { clearInterval(poll); route(); } }, api.demo || api.demoData ? 1000 : 10000);
-  }
+  const tick = () => { const e = $("#elapsed"); if (!e) return; const d = Math.max(0, (Date.now() - t0) / 1000); e.textContent = [d / 3600, d / 60 % 60, d % 60].map(x => String(Math.floor(x)).padStart(2, "0")).join(":"); };
+  // everything that can change while the page is open is drawn here, so a new report from the GPU updates the page in place
+  const paint = () => {
+    const st = STATUS[s.status] || STATUS.failed, failed = s.status === "failed", idx = failed ? -1 : st.step;
+    const pr = progressOf(s), hold = failed ? null : holdOf(s), pct = Math.round(pr.frac * 100);
+    // a failed run that got as far as the pipeline records the stage it stopped in (metrics.stopped_at)
+    const cut = failed ? PIPELINE.find(x => x[0] === (s.metrics || {}).stopped_at) : null, done = cut ? 3 : idx;
+    const step = (n, i) => `<li class="${i < done ? "done" : cut && i === 3 ? "stop" : i === idx ? "now" : ""}"><span class="lm" aria-hidden="true"></span><span class="ln">${pad2(i + 1)}</span><span class="lt">${esc(n)}</span><span class="ls">${i < done ? "Done" : cut && i === 3 ? "Stopped at " + esc(cut[1]) : i === idx ? "Now" + CURSOR : ""}</span></li>`;
+    const pipe = () => `<li class="sub"><ol class="pipe" aria-label="Pipeline stages">${PIPELINE.map(([, name], i) => `<li class="${i < pr.index ? "done" : i === pr.index ? "now" : ""}"><span class="lm" aria-hidden="true"></span><span class="lt">${esc(name)}</span><span class="ls">${i < pr.index ? "Done" : i === pr.index ? esc(pr.detail || "Now") + CURSOR : ""}</span></li>`).join("")}</ol></li>`;
+    const reshoot = reshootOf(s);
+    const word = failed ? notice("Why it stopped", whyOf(s) || "No reason was recorded.", "bad") : s.error ? notice(hold ? hold.title : "Waiting", s.error) : hold ? notice(hold.title, hold.text) : "";
+    $("#wkLead").textContent = reshoot ? LEAD.reshoot : LEAD[s.status] || LEAD.running;
+    $("#wkLog").innerHTML = panel(failed ? "Run log · stopped" : "Run log", `
+      ${word}
+      <ol class="log">${STEPS.map((n, i) => step(n, i) + (i === 3 && pr.live ? pipe() : "")).join("")}</ol>
+      <div class="pad">${reshoot ? `<p class="help">The filming notes on the New scan page list what the check looks for: a slow, steady walk around the subject, with the subject filling the frame.</p>` : failed ? `<p class="help">Start again re-runs it with the same video and settings. To change a setting, upload the video as a new scan.</p>` :`${blocks(pr.frac, 24)}<p class="help">${esc(waitText(s, pr))}</p>`}</div>`,
+      { tag: failed ? `<span class="bad">Stopped</span>` : `<span id="elapsed">00:00:00</span>` });
+    $("#wkSheet").innerHTML = panel("Run sheet", rowsHtml([
+      ["Status", `<span class="${failed ? "bad" : hold ? "warn" : "run"}">${esc(hold ? hold.tag : st.label)}</span>`],
+      failed ? null : ["Progress", `${pct} %`],
+      pr.live ? ["Stage", `${esc(pr.label)}<small>${pr.index + 1} of ${PIPELINE.length}</small>`] : null,
+      pr.at ? ["Last report", esc(ago(pr.at))] : null,
+      ["Started", esc(dmy(s.created_at))],
+      ["Video", mb(s.video_bytes)],
+      ["Subject", esc(subjOf(s))],
+      ["Quality", esc(qualOf(s))],
+      ["Outputs", "Alpha clean · alpha · RGB"],
+      ["Runs on", esc(runsOn(s))],
+    ]) + `<div class="pad btn-col">${reshoot ? `<a class="btn primary big" href="#/upload">New scan</a>` : failed ? `<button class="btn primary big" id="retry">Start again</button>` : ""}<a class="btn" href="#/scans">Back to scans</a><button class="btn danger" id="del">Delete scan</button></div>`, { cls: "sheet" });
+    $("#del").onclick = () => removeScan(s);
+    const r = $("#retry"); if (r) r.onclick = async () => { try { await api.retry(s.id); toast("Started again."); route(); } catch (e) { toast(e.message || String(e), 6000); } };
+    tick();
+  };
+  paint();
+  if (s.status === "failed") return;
+  const tk = setInterval(() => { if (g !== gen) return clearInterval(tk); tick(); }, 1000);
+  poll = setInterval(async () => {
+    let n; try { n = await api.get(s.id); } catch { return; }       // a dropped request: try again at the next tick
+    if (g !== gen) return;
+    if (!n || n.status === "done" || n.status === "failed") { clearInterval(poll); if (n && n.status === "done") toast("Scan ready."); return route(); }
+    if (sigOf(n) !== sigOf(s)) { s = n; paint(); }
+  }, api.demo || api.demoData ? 1000 : 10000);
 }
-function waitText(st) {
+function waitText(s, pr) {
+  if (pr.live) return `${PIPELINE[pr.index][2]} Stage ${pr.index + 1} of ${PIPELINE.length}; a whole run takes 20 to 60 minutes.`;
   return {
     uploading: "Uploading your video.",
-    uploaded: "Your video is uploaded. The run starts within about 5 to 15 minutes.",
+    uploaded: "Your video is uploaded. New uploads are picked up within about 2 minutes.",
     queued: "Waiting for a GPU. On Modal this takes seconds; on Kaggle it can take a while at busy times.",
     running: "Finding the camera path, cutting out the subject and training the splats. This takes 20 to 60 minutes.",
     fetching: "Almost done: saving the three versions of your scan.",
-  }[st] || "";
+  }[s.status] || "";
 }
 async function removeScan(s) {
   if (!(await confirmBox("Delete this scan?", `"${s.title}" and its video are removed from your account. This can't be undone.`, "Delete scan"))) return;
@@ -600,7 +709,8 @@ async function removeScan(s) {
 /* ---------------- profile: operator file ---------------- */
 async function profile() {
   setNav("profile");
-  const u = api.user(), all = await api.list();
+  const g = gen, u = api.user(), all = await api.list();
+  if (g !== gen) return;
   const done = all.filter(s => s.status === "done").length, failed = all.filter(s => s.status === "failed").length;
   const used = all.reduce((t, s) => t + (s.ply_bytes || 0) + (s.video_bytes || 0), 0), cap = LIMITS.storageMB * 1e6;
   view.innerHTML = `
@@ -620,6 +730,44 @@ async function profile() {
     for (const s of all) await api.remove(s);
     toast("All scans deleted."); profile();
   };
+}
+
+/* ---------------- owner's dashboard ---------------- */
+async function admin() {
+  const g = gen, url = await ownerOf(api.user());
+  if (g !== gen) return;
+  if (!url) { location.replace("#/scans"); return; }      // not the owner: there is no such page
+  setNav("admin");
+  view.innerHTML = `
+  <div class="wrap">
+    <div class="page-hd">
+      <div><p class="eyebrow">Owner only</p><h1>Dashboard</h1></div>
+      <p class="lead">Modal usage and every account's scans. Only your Google account can open this page.</p>
+    </div>
+    <div class="dash-bar"><span class="p-tag" id="dAt"><i class="led"></i>Reading</span><span class="sp"></span><button class="btn sm" id="dRefresh">Refresh</button></div>
+    <div class="grid"><div class="stack" id="dMain"><div class="boot" role="status"><p class="boot-t">Reading${CURSOR}</p></div></div><aside class="aside" id="dSide"></aside></div>
+  </div>`;
+  const load = async fresh => {
+    const at = $("#dAt"), btn = $("#dRefresh"); btn.disabled = true; at.className = "p-tag run"; at.lastChild.textContent = "Reading";
+    try {
+      const d = await fetchDashboard(url, api.idToken ? await api.idToken() : null, fresh);
+      if (g !== gen) return;
+      const h = dashboardHtml(d, { esc, panel, rowsHtml, blocks, notice });
+      $("#dMain").innerHTML = h.main; $("#dSide").innerHTML = h.side;
+      at.className = "p-tag ok"; at.lastChild.textContent = "As of " + new Date(d.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const tip = $("#barsTip"), idle = tip && tip.textContent;
+      for (const b of view.querySelectorAll(".bar[data-tip]")) {
+        b.onpointerenter = b.onfocus = () => { tip.textContent = b.dataset.tip; };
+        b.onpointerleave = b.onblur = () => { tip.textContent = idle; };
+      }
+    } catch (e) {
+      if (g !== gen) return;
+      at.className = "p-tag bad"; at.lastChild.textContent = "Not loaded";
+      $("#dMain").innerHTML = panel("Dashboard", notice("Could not load", e.message || String(e), "bad")); $("#dSide").innerHTML = "";
+    } finally { if (g === gen) btn.disabled = false; }
+  };
+  $("#dRefresh").onclick = () => load(true);
+  await load(false);
 }
 
 /* ---------------- boot ---------------- */

@@ -68,7 +68,21 @@ x-height is small. Line height 1–1.25 for display and interface, 1.5–1.6 for
   REC readout and a length check) / error (red frame, "Not a video" tag, a toast saying what to pick).
 - **Progress**: segmented bar of blocks (`role=progressbar`), at least one block lit once anything
   has happened. Used for uploads, the run log, storage and the 3D loader.
-- **Status**: `.p-tag ok | bad | run` with a square LED and a word; running LEDs blink.
+- **Status**: `.p-tag ok | bad | run | warn` with a square LED and a word; running LEDs blink.
+- **Scope**: stands in for the picture on a scan that is still in progress. Dot grid, corner readouts
+  (stage, where it runs), one big Doto value (percent, a status word, or HOLD in `--warn`) and a
+  VT323 line under it.
+- **Run log**: the six steps of a scan; while the GPU reports, the ten pipeline stages are listed
+  under "Building the scan" with the current one lit. A failed run marks the stage it stopped in.
+- **Notice**: a `--warn` band (red for a failure) at the top of the run log, with an LED, a title that
+  says what is wrong ("Not picked up for 33 min") and a sentence that says what happens next.
+- **Loading**: one VT323 line with the blinking cursor ("Starting_", "Reading file_"); a page is
+  never left blank while its data loads.
+- **Table** (`.tbl`, owner's dashboard): VT323 rows on hairlines, numbers right-aligned, a status word in
+  its status colour; a scan's note sits on a second line under its row. Scrolls sideways on a phone.
+- **Day bars** (`.bars`): one bar per day of the month, 2px apart, square ends. `--electric` for an
+  ordinary day, `--accent` for a day with GPU runs, hollow for today. The value is read by pointing at or
+  tabbing to a bar (a line under the plot) and from the table under it, never from colour alone.
 - **Destructive actions**: a dialog that names the action ("Delete scan", "Delete everything").
 - **Failure**: say what happened and give a way on ("Try again", "Back to scans", "Reload").
 

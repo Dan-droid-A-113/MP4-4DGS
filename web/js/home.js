@@ -1,19 +1,22 @@
-import { startFluid } from "./fluid.js?v=20261212";
-import { asciiHands } from "./ascii.js?v=20261212";
+import { startFluid } from "./fluid.js?v=20261225";
+import { asciiHands } from "./ascii.js?v=20261225";
 // Landing page: the phosphor hands with blue ink flowing between the fingertips, a scanner HUD, and a short dossier.
 
-const STEPS = [
-  ["Extract frames", "Keeps the sharpest frames of your clip, evenly spread along the path."],
-  ["Pre-flight check", "Rejects blur, too little motion or too few frames before any GPU time is spent."],
-  ["Camera poses", "Structure-from-motion works out where the phone was for every frame."],
-  ["Subject hints", "A detector finds the object or person you filmed and marks it in a few frames."],
-  ["Video matting", "CorridorKey cuts the subject out of every frame, hair and edges included."],
-  ["Alpha frames", "Turns each matte into a transparency mask the trainer can learn from."],
-  ["Build dataset", "Packs frames, masks and cameras into one training set."],
-  ["Train splats", "Alpha-aware Gaussian splatting: the background is taught to stay empty."],
-  ["Clean splats", "Drops invisible fog and stray floaters, never the object itself."],
-  ["Report", "Scores each view and saves alpha clean, alpha and an RGB baseline."],
+// The ten pipeline stages, in order: id (tools/pipeline.py STAGES), name, what it does, share of the run time (pipeline.py WEIGHT).
+// The scan page uses the same list to show which stage a run is in.
+export const PIPELINE = [
+  ["extract", "Extract frames", "Keeps the sharpest frames of your clip, evenly spread along the path.", .01],
+  ["preflight", "Pre-flight check", "Rejects blur, too little motion or too few frames before any GPU time is spent.", .01],
+  ["poses", "Camera poses", "Structure-from-motion works out where the phone was for every frame.", .40],
+  ["hints", "Subject hints", "A detector finds the object or person you filmed and marks it in a few frames.", .06],
+  ["matte", "Video matting", "CorridorKey cuts the subject out of every frame, hair and edges included.", .17],
+  ["alpha", "Alpha frames", "Turns each matte into a transparency mask the trainer can learn from.", .02],
+  ["dataset", "Build dataset", "Packs frames, masks and cameras into one training set.", .02],
+  ["train", "Train splats", "Alpha-aware Gaussian splatting: the background is taught to stay empty.", .27],
+  ["clean", "Clean splats", "Drops invisible fog and stray floaters, never the object itself.", .01],
+  ["report", "Report", "Scores each view and saves alpha clean, alpha and an RGB baseline.", .01],
 ];
+const STEPS = PIPELINE.map(([, name, what]) => [name, what]);
 // measured on our own runs (research log): core PSNR, and share of the subject's mass the cleanup removed
 const PSNR = [["Person · cloud GPU", 30.37], ["Mouse · cloud GPU", 28.16], ["Mouse · laptop", 27.66]];
 const CLEAN = [["Mouse · old cleanup", 47.7], ["Person · old cleanup", 13.6], ["Person · new cleanup", 0.07], ["Mouse · new cleanup", 0.06]];

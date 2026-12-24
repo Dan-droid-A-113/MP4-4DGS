@@ -55,11 +55,29 @@ poll_image = (modal.Image.debian_slim(python_version="3.12").pip_install("reques
               .add_local_file(HERE.parent / "ui" / "majja3d" / "server.py", "/root/ui/majja3d/server.py")) \
     if modal.is_local() else modal.Image.debian_slim()
 
+# the owner's dashboard: a small web app, no GPU, no weights
+admin_image = (modal.Image.debian_slim(python_version="3.12").pip_install("fastapi[standard]", "requests", "pyjwt[crypto]")
+               .add_local_file(HERE / "admin_stats.py", "/root/cloud/admin_stats.py")) \
+    if modal.is_local() else modal.Image.debian_slim()
+
 app = modal.App("majja3d")
 
 
+@app.function(image=admin_image, secrets=[modal.Secret.from_name("majja3d-supabase"), modal.Secret.from_name("majja3d-admin")],
+              max_containers=1, cpu=0.125, memory=256, scaledown_window=10, timeout=60)
+@modal.asgi_app(label="majja3d-admin")
+def admin_api():
+    """Modal usage and scan statistics for the site's Dashboard page. Answers only the owner's Google sign-in
+    (cloud/admin_stats.py); one small container at most, gone ten seconds after the last request."""
+    sys.path.insert(0, "/root/cloud")
+    import admin_stats
+    return admin_stats.make_app()
+
+
 @app.function(image=poll_image, secrets=[modal.Secret.from_name("majja3d-supabase")], schedule=modal.Period(minutes=2), timeout=300,
-              cpu=0.125, memory=256)      # the smallest container Modal offers: each check costs a fraction of a cent
+              cpu=0.125, memory=256,      # the smallest container Modal offers
+              scaledown_window=2)         # stop right after each check: by default a container idles, billed, for a minute after its work,
+                                          # which made this poller the app's largest cost (about $0.16 a day with no scans at all)
 def poll_uploads():
     """Every 2 minutes: start a GPU run for each newly uploaded scan and catch runs that died. Costs a few seconds of CPU."""
     sys.path.insert(0, "/root/cloud")
@@ -68,17 +86,21 @@ def poll_uploads():
 vol = modal.Volume.from_name("majja3d-data", create_if_missing=True)
 
 
-def pipeline(video, name, args, out):
+def pipeline(video, name, args, out, on_line=None):
     """Run tools/pipeline.py and lay out the result like a Kaggle pull: out/*.ply and out/cloud_run/{results,reports,renders,...}.
-    Returns the pipeline's exit code."""
+    Every output line is also handed to on_line (live progress for the site). Returns the pipeline's exit code."""
     root = Path(APP); run = out / "cloud_run"; run.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, MAJJA_PY=sys.executable)
+    # the pipeline (ffmpeg, COLMAP, the models) reads an uploaded file and has no use for the database key: keep it out of its reach
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SUPABASE_")}; env["MAJJA_PY"] = sys.executable
     cmd = [sys.executable, str(root / "tools" / "pipeline.py"), str(video), "--trainer", "gsplat", "--sfm", "pycolmap", "--no-open", "--name", name] + list(args)
     print("RUN", " ".join(cmd), flush=True)
     with open(run / "pipeline_stdout.log", "w") as lf:
         p = subprocess.Popen(cmd, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         for line in p.stdout:
             print(line, end="", flush=True); lf.write(line)
+            if on_line:
+                try: on_line(line)
+                except Exception: pass  # noqa  (progress is a nicety: it must never stop a run)
         rc = p.wait()
     (run / "exit_code.txt").write_text(str(rc))
     res, job = root / "results" / name, root / "jobs" / name
@@ -102,12 +124,13 @@ def run_scan(s: dict, args: list) -> dict:
     sid, t0 = s["id"], time.time()
     tmp = Path(tempfile.mkdtemp())
     try:
+        if not w.video_ok(s): raise RuntimeError("the video path is not this scan's own upload")
         w.patch(sid, status="running", error=None)
-        ext = (s.get("video_path") or "x.mp4").rsplit(".", 1)[-1]
+        ext =(s.get("video_path") or "x.mp4").rsplit(".", 1)[-1]
         vid = tmp / f"{w.kname(sid)}.{ext}"
         w.download("videos", s["video_path"], vid)
         out = tmp / "out"
-        rc = pipeline(vid, w.kname(sid), args, out)
+        rc = pipeline(vid, w.kname(sid), args, out, on_line=w.progress_reporter(sid, {"backend": "modal", "gpu": GPU}))
         w.patch(sid, status="fetching")
         w.publish(s, out, rc, extra={"backend": "modal", "gpu": GPU, "gpu_seconds": round(time.time() - t0)})
         return {"ok": rc == 0, "seconds": round(time.time() - t0)}

@@ -46,15 +46,18 @@ create policy "own scans: add"    on public.scans for insert to anon, authentica
 create policy "own scans: change" on public.scans for update to anon, authenticated using (user_id = public.me()) with check (user_id = public.me());
 create policy "own scans: delete" on public.scans for delete to anon, authenticated using (user_id = public.me());
 
--- Users may only rename a scan, mark their own upload finished, or ask for a failed scan to be retried.
+-- Users may only rename a scan, attach their own upload and mark it finished, or ask for a failed scan to be retried.
 -- Everything else (results, metrics, processing states) is written by the worker with the service role.
 create or replace function public.scans_guard() returns trigger language plpgsql as $$
+declare
+  own text;
 begin
   new.updated_at := now();
   if coalesce(auth.role(), '') = 'service_role' then
     return new;
   end if;
-  if new.user_id <> old.user_id or new.ply_path is distinct from old.ply_path or new.thumb_path is distinct from old.thumb_path
+  if new.id <> old.id or new.created_at is distinct from old.created_at
+     or new.user_id <> old.user_id or new.ply_path is distinct from old.ply_path or new.thumb_path is distinct from old.thumb_path
      or new.metrics is distinct from old.metrics or new.kaggle_name is distinct from old.kaggle_name
      or new.settings is distinct from old.settings or new.ply_bytes is distinct from old.ply_bytes then
     raise exception 'only the title can be changed';
@@ -67,10 +70,37 @@ begin
   if new.video_path is distinct from old.video_path and old.status <> 'uploading' then
     raise exception 'the video can only be set while uploading';
   end if;
+  -- the worker opens video_path with a key that skips the storage rules, so it may only ever name this scan's own upload
+  own := new.user_id || '/' || new.id::text || '.';
+  if new.video_path is distinct from old.video_path and not (
+       left(new.video_path, length(own)) = own and substr(new.video_path, length(own) + 1) ~ '^[a-z0-9]+$') then
+    raise exception 'the video must be this scan''s own upload';
+  end if;
   return new;
 end $$;
 drop trigger if exists scans_guard on public.scans;
 create trigger scans_guard before update on public.scans for each row execute function public.scans_guard();
+
+-- A new row starts empty. The browser supplies the title, the settings and the upload size; everything the worker owns
+-- (results, metrics, run id, error, timestamps) is reset here, so a hand-made request cannot plant values the worker trusts.
+create or replace function public.scans_new() returns trigger language plpgsql as $$
+begin
+  if coalesce(auth.role(), '') = 'service_role' then
+    return new;
+  end if;
+  new.video_path := null;
+  new.ply_path := null;
+  new.thumb_path := null;
+  new.ply_bytes := 0;
+  new.metrics := null;
+  new.kaggle_name := null;
+  new.error := null;
+  new.created_at := now();
+  new.updated_at := now();
+  return new;
+end $$;
+drop trigger if exists scans_new on public.scans;
+create trigger scans_new before insert on public.scans for each row execute function public.scans_new();
 
 -- Storage: private buckets, files live under a folder named after the user's id.
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

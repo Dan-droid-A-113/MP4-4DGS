@@ -13,6 +13,10 @@ export const FIREBASE_CONFIG = {
   appId: "1:88275885595:web:cdbc9552e25892c11b22be",
 };
 
+// The owner's dashboard: the address of its service, encrypted with the owner's e-mail (cloud/make_admin_lock.py prints
+// this line). It opens only for the owner's account; leave it empty to have no dashboard.
+export const ADMIN_LOCK = "TWFzdcNMNAd8SCox1NV1M9g38kittfQsS1gGRKWHZALrtMI0owue55WVjAvfNqVhLNcoBNYPQRFLm10nKiLmTSm5IsTgjL4D4v1ToZI";
+
 export const LIMITS = {
   maxUploadMB: 50,       // Supabase free plan: 50 MB per file. Bigger videos are shrunk in the browser first.
   storageMB: 1024,       // Supabase free plan: 1 GB for the whole project

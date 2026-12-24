@@ -3,8 +3,10 @@
 //   demo:     one sample scan, uploads are simulated so the whole flow can be tried
 // Sign-in is Firebase Auth (Google) whenever FIREBASE_CONFIG is filled in; Supabase then trusts the Firebase
 // ID token (Third-party Auth). Without Firebase, Supabase's own Google sign-in is used; without either, demo.
-import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261212";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261225";
 const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/13.5.0";
+// An exact version, not "@2": this code runs with the signed-in user's token, so a new release must not load by itself.
+const SUPABASE_SDK = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm";
 
 export const STATUS = {
   uploading: { label: "Uploading", tone: "work", step: 0 },
@@ -19,10 +21,12 @@ export const STEPS = ["Upload", "In line", "GPU assigned", "Building the scan", 
 
 export async function makeBackend() {
   let fb = null;
+  const live = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+  if (live) import(SUPABASE_SDK).catch(() => {});          // starts downloading while Firebase sets up; awaited in supabaseBackend
   if (FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey) {
     try { fb = await firebaseAuth(); } catch (e) { console.warn("Firebase sign-in unavailable:", e); }
   }
-  if (SUPABASE_URL && SUPABASE_ANON_KEY) return supabaseBackend(fb);
+  if (live) return supabaseBackend(fb);
   return demoBackend(fb);
 }
 
@@ -55,7 +59,7 @@ async function firebaseAuth() {
 
 /* ---------------- Supabase ---------------- */
 async function supabaseBackend(fb) {
-  const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+  const { createClient } = await import(SUPABASE_SDK);
   const sb = fb ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { accessToken: async () => (await fb.token()) || null })
                 : createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, detectSessionInUrl: true, flowType: "pkce" } });
   const userOf = s => s && s.user ? {
@@ -79,6 +83,7 @@ async function supabaseBackend(fb) {
   return {
     demo: false, canUpload: true,
     user: () => fb ? fb.user() : userOf(session),
+    idToken: () => fb ? fb.token() : Promise.resolve(null),      // proves who is asking to the owner's dashboard service
     onAuth(cb) { if (fb) fb.onAuth(cb); else sb.auth.onAuthStateChange((_e, s) => { session = s; cb(userOf(s)); }); },
     async signIn() {
       if (fb) return fb.signIn();

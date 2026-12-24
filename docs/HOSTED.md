@@ -69,6 +69,41 @@ before it reaches `MAJJA_MODAL_BUDGET_USD`, so the free credit is not exceeded. 
 `uploading` (browser) → `uploaded` (browser, when the upload finishes) → `queued` (worker started a Modal or Kaggle run)
 → `running` → `fetching` → `done`, or `failed` with a plain-language reason and a **Try again** button.
 
+While a scan is `running` on Modal, `run_scan` keeps `metrics.progress` on its row current (which of the ten pipeline
+stages, the training step, the time of the last output), and the scan page shows it live. A scan the worker cannot start
+keeps its status and gets the reason in `error` ("The GPU service did not accept the run (…)", "2 scans are already
+running", "This month's free GPU time is used up"); the scan page shows that too, and flags any scan that has waited
+longer than it should. So when Modal is not working, the scan page says so: check it first, then Modal → Apps →
+majja3d → Logs.
+
+A run that fails keeps the end of its pipeline output as `run_log.txt` in the scan's own folder (`metrics.log`), because
+Modal drops its logs after a while. A video the pre-flight check rejects fails with the check's reason, and the scan page
+offers **New scan** instead of **Start again**: the same video stops at the same place and costs GPU time each time.
+
+The worker only opens a video stored as `videos/<owner id>/<scan id>.<ext>`; any other `video_path` fails the scan. The
+same rule, and a reset of the worker-owned columns on new rows, is in `supabase/schema.sql` (triggers `scans_guard` and
+`scans_new`): after pulling a change to that file, run it again in the Supabase SQL Editor. It is safe to re-run.
+
+To see what Modal has cost this month: `modal billing summary`, and `modal billing report --for "this month"
+--show-resources` for the split between the poller (CPU, memory) and scans (L4).
+
+## The owner's dashboard
+
+Signed in as the owner, the site has a **Dashboard** page (`#/admin`): Modal credit used this month, cost per day, every
+account's scans, the queue and storage. Nobody else sees the link or can load the numbers.
+
+- `cloud/admin_stats.py` is served by `modal_app.admin_api`, a small web app at
+  `https://<workspace>--majja3d-admin.modal.run`. It answers only a request carrying the Firebase ID token of a Google
+  sign-in whose verified e-mail equals `MAJJA_ADMIN_EMAIL`; anyone else gets 401/403 and no data. It reads Modal's
+  billing API and the `scans` table; scan titles are left out and user ids are cut to six characters.
+- The owner's address is kept out of the repository. Set it once (needed before a deploy, or the deploy fails):
+  `modal secret create majja3d-admin MAJJA_ADMIN_EMAIL=you@example.com`
+- The site finds the service through `ADMIN_LOCK` in `web/js/config.js`: its address, encrypted with a key made from
+  the owner's e-mail. Print a new line with
+  `python cloud/make_admin_lock.py you@example.com https://<workspace>--majja3d-admin.modal.run`.
+  For every other account the lock does not open, so the page does not exist for them.
+- Cost: one container of the smallest size, only while the page is open (it stops ten seconds after the last request).
+
 At most two scans run at once (`MAJJA_MAX_ACTIVE`); the rest wait. A scan still queued after 11 hours is
 marked failed. Kaggle gives 30 free GPU hours a week per account; a Balanced scan uses about 35 minutes.
 
