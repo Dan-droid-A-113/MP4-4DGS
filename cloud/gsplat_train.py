@@ -20,6 +20,7 @@ ap.add_argument("--max-splats", type=int, default=400000); ap.add_argument("--se
 ap.add_argument("--long-side", type=int, default=1280, help="render at this long side (Brush used 720 short side)")
 ap.add_argument("--eval-dir", default=None, help="pipeline mode: also write each held-out render as <stem>.png (uint8 BGR) here, like Brush --eval-save-to-disk")
 ap.add_argument("--ply-path", default=None, help="pipeline mode: write the PLY to this path instead of <out>/splats.ply")
+ap.add_argument("--scene", choices=("subject", "room"), default="subject", help="room: the cameras stand inside the scene, so its size is also judged from the 3D points (UNTESTED on a GPU)")
 a = ap.parse_args()
 torch.manual_seed(a.seed); np.random.seed(a.seed)
 dev = "cuda"
@@ -90,6 +91,11 @@ params = torch.nn.ParameterDict({"means": torch.nn.Parameter(P), "scales": torch
 # real clips because of far-away SfM outliers, which made the means LR too high and stopped big blurry splats being split/pruned.
 cc = np.array([-im["w2c"][:3, :3].T @ im["w2c"][:3, 3] for im in ims])
 scene_scale = float(np.linalg.norm(cc - cc.mean(0), axis=1).max()) * 1.1
+if a.scene == "room" and N > 10:
+    # filmed from inside, the cameras can sit close together while the walls are far away: a scale from the cameras alone would
+    # cap splat sizes far too small. Use half the typical camera-to-point distance when that is larger.
+    by_points = 0.5 * float(np.median(np.linalg.norm(pts - cc.mean(0), axis=1)))
+    if by_points > scene_scale: print(f"room: scene scale raised from {scene_scale:.3f} (cameras) to {by_points:.3f} (points)", flush=True); scene_scale = by_points
 print(f"scene scale {scene_scale:.3f} (cameras); point-cloud radius would be {float((P - P.mean(0)).norm(dim=1).max()) * 1.1:.3f}", flush=True)
 lrs = {"means": 1.6e-4 * scene_scale, "scales": 5e-3, "quats": 1e-3, "opacities": 5e-2, "sh0": 2.5e-3, "shN": 2.5e-3 / 20}
 opts = {k: torch.optim.Adam([{"params": params[k], "lr": lrs[k], "name": k}], eps=1e-15) for k in params}

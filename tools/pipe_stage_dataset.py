@@ -92,4 +92,4 @@ json.dump({"n_images": len(keep), "bad_dropped": len(bad), "eval": cfg.get("eval
            "n_heldout_expected": len(range(0, len(keep), 8)), "crop": {"x0": x0, "y0": y0, "w": cw, "h": ch, "full_w": w, "full_h": h, "pixel_gain": round(gain, 2)}},
           open(rep / "dataset.json", "w"), indent=1)
 print(f"wrote {len(ma)} images per arm; mean alpha {np.mean(ma):.3f}", flush=True)
-if np.mean(ma) < 0.003 or np.mean(ma) > 0.9: print("WARNING: mean alpha looks implausible; check reports/hint_sheet.jpg", flush=True)
+if cfg.get("scene") != "room" and (np.mean(ma) < 0.003 or np.mean(ma) > 0.9): print("WARNING: mean alpha looks implausible; check reports/hint_sheet.jpg", flush=True)   # a room keeps the whole picture: its matte is 1 everywhere

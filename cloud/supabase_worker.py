@@ -128,6 +128,9 @@ def args_for(settings):
         if q == "quick": flags.append("--quick")
         elif q == "high": flags.append("--quality=high")
         if subj and subj != "auto": flags.append(f"--target={subj}")
+    if settings.get("subject") == "room":                    # a room is kept whole: the cut-out options mean nothing for it
+        drop = ("--target", "--instances", "--hint-engine", "--min-detect", "--hint-quality", "--matte-scale", "--despill", "--crop", "--rgb-arm", "--keep-bad", "--scene")
+        return [f for f in flags if f.split("=", 1)[0] not in drop] + ["--scene=room"]
     if "--rgb-arm" not in flags: flags.append("--rgb-arm")   # the hosted app always makes the RGB version too
     return flags
 
@@ -225,6 +228,11 @@ def publish(s, d, exit_code, extra=None):
         upload("scans", f"{uid}/{sid}/thumb.jpg", d / "thumb.jpg", "image/jpeg"); thumb = f"{uid}/{sid}/thumb.jpg"
     main = "alpha" if "alpha" in files else next(iter(files))
     m = {"flip": True, "splats": counts.get(main), "files": files, "counts": counts, **(extra or {})}
+    if (s.get("settings") or {}).get("subject") == "room": m["scene"] = "room"
+    try:                                                     # cloud/orient.py stood the files upright (up = -Y, which "flip" shows the right way up)
+        oj = json.loads((run / "orient.json").read_text())
+        if oj.get("files"): m["upright"] = {"tilt_deg": oj.get("tilt_deg"), "method": oj.get("method")}
+    except Exception: pass  # noqa
     try:
         rep = json.loads((run / "report.json").read_text()); m["psnr_core"] = rep["psnr"]["alpha_core_dB"]
         if "rgb_core_dB" in rep["psnr"]: m["psnr_core_rgb"] = rep["psnr"]["rgb_core_dB"]

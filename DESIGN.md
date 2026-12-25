@@ -66,6 +66,16 @@ x-height is small. Line height 1–1.25 for display and interface, 1.5–1.6 for
   selected = accent frame, tint and a filled marker.
 - **Drop zone**: reticle corners; idle / drag-over ("Release to load") / loaded (video preview with a
   REC readout and a length check) / error (red frame, "Not a video" tag, a toast saying what to pick).
+- **Camera** (`dialog.cap`, full screen): the live picture fills the screen; bars of `--bar` hold the controls so the
+  picture stays readable behind them. Top: kind, a clock that turns `--bad` with a blinking dot while filming, Close.
+  Under it one instruction in Doto ("Turn right", "Slower" in `--warn`, "All covered" in `--ok`) with a VT323 line
+  that says why, and a chevron in `--cta` at the edge to turn towards. Bottom: the coverage ring, the record
+  button (the one round control in the system, because a record button is read as round; it becomes a square while
+  filming) and the filming notes. After filming: the video, three rows of facts, **Film again** and **Use this video**.
+- **Coverage ring**: 24 segments per ring, heading-up (the direction the camera points is at the top). Filmed =
+  thick `--accent` segment, not filmed = thin `--frame` segment, a finished ring turns `--ok`. Three rings for a
+  room: tilted down inside, level in the middle, tilted up outside. The percentage in the middle says the same
+  thing in a number.
 - **Progress**: segmented bar of blocks (`role=progressbar`), at least one block lit once anything
   has happened. Used for uploads, the run log, storage and the 3D loader.
 - **Status**: `.p-tag ok | bad | run | warn` with a square LED and a word; running LEDs blink.

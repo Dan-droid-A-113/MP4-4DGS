@@ -3,7 +3,7 @@
 //   demo:     one sample scan, uploads are simulated so the whole flow can be tried
 // Sign-in is Firebase Auth (Google) whenever FIREBASE_CONFIG is filled in; Supabase then trusts the Firebase
 // ID token (Third-party Auth). Without Firebase, Supabase's own Google sign-in is used; without either, demo.
-import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261225";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261226";
 const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/13.5.0";
 // An exact version, not "@2": this code runs with the signed-in user's token, so a new release must not load by itself.
 const SUPABASE_SDK = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm";
@@ -163,7 +163,7 @@ export const VARIANTS = [
 ];
 export const variantPath = (s, key) => (s.metrics && s.metrics.files && key ? s.metrics.files[key] : "") || (!key || key === "alpha_clean" || key === "alpha" ? s.ply_path : "") || "";
 export const hasVariant = (s, key) => !!(s.metrics && s.metrics.files ? s.metrics.files[key] : (key === "alpha_clean" && s.ply_path));
-const SAMPLE_METRICS = { psnr_core: 27.66, splats: 20594, poses: "363 / 378 frames", files: { alpha_clean: "sample/mouse.ply", alpha: "sample/mouse_alpha.ply" } };
+const SAMPLE_METRICS = { flip: true, psnr_core: 27.66, splats: 20594, poses: "363 / 378 frames", files: { alpha_clean: "sample/mouse.ply", alpha: "sample/mouse_alpha.ply" } };
 
 /* ---------------- demo ---------------- */
 function demoBackend(fb) {

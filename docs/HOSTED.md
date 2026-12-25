@@ -84,6 +84,51 @@ The worker only opens a video stored as `videos/<owner id>/<scan id>.<ext>`; any
 same rule, and a reset of the worker-owned columns on new rows, is in `supabase/schema.sql` (triggers `scans_guard` and
 `scans_new`): after pulling a change to that file, run it again in the Supabase SQL Editor. It is safe to re-run.
 
+### What is in the video
+
+The upload page asks what the video shows, and the answer sets `settings.subject` and the detection target:
+
+| Choice | Sent as | What the run does |
+|---|---|---|
+| Object | `subject: "auto"`, one instance | Finds the main thing, cuts it out, trains the cut-out (alpha) and an uncut version (RGB) |
+| Person | `subject: "person"` | Same, with the detector told to look for a person |
+| Several objects | `subject: "auto"`, `instances: "all"` | Same, keeping every instance the detector finds |
+| Room | `subject: "room"` | No detection and no matting. The worker drops the cut-out options and adds `--scene=room`; the pipeline writes a full matte for every frame and trains one model on the whole picture. Files: `alpha` (shown as **Room**) and `alpha_clean` (**Room clean**). No RGB version, because it would be the same model. |
+
+A Room scan has not been run on a GPU yet: the stages up to the training data were run locally on a 9-second clip
+(60 of 60 frames placed), the trainer's `--scene room` branch (which widens the scene scale from the 3D points when
+the cameras stand close together) is untested.
+
+### Filming on the page
+
+**Film it here** on the upload page (`web/js/capture.js`) opens the device's back camera and records with
+`MediaRecorder`. The phone's motion sensors (`deviceorientation`) give the direction the camera points, and a ring
+shows which directions have been filmed: one ring for a loop around an object or person, three (phone level, tilted
+up, tilted down) for a room. The prompt names the nearest gap ("Turn right", "Tilt up to the ceiling line", "Step to
+your left") and says "Slower" above 45 degrees a second. The recording stays on the device until **Use this video**.
+
+- The sensors say where the camera points, not where the phone is. Walking along the walls is asked for in words;
+  a full ring filmed from one spot still makes a poor scan.
+- iOS asks for motion access on the first tap of the record button. Without sensors (a laptop, access refused) the
+  prompts follow a timed script and no ring is drawn.
+- The bit rate is set so the longest recording (60 s, or 100 s for a room) stays under the 50 MB upload limit.
+- Not tried on a phone yet. In desktop Chromium, with a drawn picture in place of the camera and made-up sensor
+  events, the prompts, the ring, the review and the hand-over to the upload were checked.
+
+Some browsers record without writing the video's length into the file (the page's own shrink step does the same).
+The pipeline's first stage then rewrites the header with `ffmpeg -c copy` before counting frames; without that it
+would have extracted every frame of the video.
+
+### Which way is up
+
+A scan comes out in the axes COLMAP happened to choose. After a Modal run, `cloud/orient.py` works out which way is
+up from the camera path (the phone is held roughly level, so the cameras' sideways axes span the floor plane; if the
+phone was rolled, the plane of a walked loop is used instead) and turns every `.ply` so that up is the file's −Y
+axis, which is the convention other splat viewers expect. `metrics.upright` records the tilt it removed and the
+method. If neither test is clear the files are left as they were. On 21 local jobs with a visible floor or table,
+the error against that surface went from a median of 31.6° (worst 84°) to 5.2° (worst 31.6°); see D-013 in
+`docs/DECISIONS.md`. Scans made before this step keep their tilt, and the Kaggle path does not run it.
+
 To see what Modal has cost this month: `modal billing summary`, and `modal billing report --for "this month"
 --show-resources` for the split between the poller (CPU, memory) and scans (L4).
 

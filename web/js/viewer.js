@@ -1,13 +1,14 @@
 // Interactive splat view: orbit / pan / zoom with mouse and touch. Two views can share one camera state (compare mode):
 // pass the same `state` object to both and every move redraws both.
-import { M4, parsePly, Splats } from "./splat.js?v=20261225";
-import { asciiOverlay } from "./ascii.js?v=20261225";
+import { M4, parsePly, Splats } from "./splat.js?v=20261226";
+import { asciiOverlay } from "./ascii.js?v=20261226";
 
 const FOV = 50 * Math.PI / 180;
 export const BGS = [["Black", [0, 0, 0]], ["Gray", [0.16, 0.16, 0.17]], ["White", [1, 1, 1]]];
 
-export function newState(flip = false) {
-  return { yaw: 0.6, pitch: 0.2, dist: 2.6, panX: 0, panY: 0, spin: false, spinA: 0, flip, points: false, ascii: false, size: 1, bg: 0, v: 1 };
+// dist is the camera's distance from the scan's centre, in units of its radius: 2.6 looks at an object from outside, under 1 stands inside a room
+export function newState(flip = false, dist = 2.6) {
+  return { yaw: 0.6, pitch: 0.2, dist, home: dist, panX: 0, panY: 0, spin: false, spinA: 0, flip, points: false, ascii: false, size: 1, bg: 0, v: 1 };
 }
 
 export async function fetchPly(url, onProgress) {
@@ -28,7 +29,7 @@ export async function openViewer(canvas, url, { onProgress, flip = false, state 
   const ascii = asciiOverlay(canvas, ov);
   let seen = 0, alive = true;
   const bump = () => { S.v++; };
-  const reset = () => { Object.assign(S, { yaw: 0.6, pitch: 0.2, dist: 2.6, panX: 0, panY: 0, spinA: 0 }); bump(); };
+  const reset = () => { Object.assign(S, { yaw: 0.6, pitch: 0.2, dist: S.home ?? 2.6, panX: 0, panY: 0, spinA: 0 }); bump(); };
   const mv = () => {
     const eye = [S.dist * Math.cos(S.pitch) * Math.sin(S.yaw), S.dist * Math.sin(S.pitch), S.dist * Math.cos(S.pitch) * Math.cos(S.yaw)];
     let m = M4.mul(M4.scale(1 / D.radius), M4.trans(-D.center[0], -D.center[1], -D.center[2]));
@@ -63,11 +64,11 @@ export async function openViewer(canvas, url, { onProgress, flip = false, state 
       bump();
     } else if (ptrs.size === 2) {
       const [a, b] = [...ptrs.values()], mid = [(a.x + b.x) / 2, (a.y + b.y) / 2], dist = Math.hypot(a.x - b.x, a.y - b.y);
-      if (lastMid) { S.panX += (mid[0] - lastMid[0]) * 0.0025 * S.dist; S.panY -= (mid[1] - lastMid[1]) * 0.0025 * S.dist; if (lastDist) S.dist = Math.max(0.3, Math.min(30, S.dist * lastDist / dist)); bump(); }
+      if (lastMid) { S.panX += (mid[0] - lastMid[0]) * 0.0025 * S.dist; S.panY -= (mid[1] - lastMid[1]) * 0.0025 * S.dist; if (lastDist) S.dist = Math.max(0.08, Math.min(30, S.dist * lastDist / dist)); bump(); }
       lastMid = mid; lastDist = dist;
     }
   });
-  if (wheel) on("wheel", e => { e.preventDefault(); S.dist = Math.max(0.3, Math.min(30, S.dist * Math.exp(e.deltaY * 0.001))); bump(); }, { passive: false });
+  if (wheel) on("wheel", e => { e.preventDefault(); S.dist = Math.max(0.08, Math.min(30, S.dist * Math.exp(e.deltaY * 0.001))); bump(); }, { passive: false });
 
   return {
     splats: D.n, hasSH: D.hasSH, state: S, reset, asciiCanvas: ov,

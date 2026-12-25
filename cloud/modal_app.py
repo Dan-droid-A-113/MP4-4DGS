@@ -104,6 +104,16 @@ def pipeline(video, name, args, out, on_line=None):
         rc = p.wait()
     (run / "exit_code.txt").write_text(str(rc))
     res, job = root / "results" / name, root / "jobs" / name
+    if rc == 0 and res.exists():
+        # stand the scan upright: COLMAP's axes are arbitrary, the real up comes from the camera path (cloud/orient.py).
+        # A scan it cannot judge is left exactly as it was.
+        try:
+            sys.path.insert(0, str(root / "cloud")); import orient
+            info = orient.level_files(job / "colmap" / "best" / "images.txt", sorted(res.glob("*.ply")))
+            print("ORIENT", json.dumps({k: info[k] for k in ("tilt_deg", "method", "files")}), flush=True)
+        except Exception as e:  # noqa
+            info = {"skipped": str(e)[:200]}; print("ORIENT skipped:", e, flush=True)
+        (run / "orient.json").write_text(json.dumps(info))
     if res.exists():
         shutil.copytree(res, run / "results", dirs_exist_ok=True)
         for f in res.glob("*.ply"): shutil.copy(f, out / f.name)

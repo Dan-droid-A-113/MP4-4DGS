@@ -1,10 +1,11 @@
-import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261225";
-import { openViewer, newState, BGS } from "./viewer.js?v=20261225";
-import { renderHome, PIPELINE } from "./home.js?v=20261225";
-import { startFluid } from "./fluid.js?v=20261225";
-import { shrinkVideo } from "./shrink.js?v=20261225";
-import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261225";
-import { adminUrl, fetchDashboard, dashboardHtml } from "./admin.js?v=20261225";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261226";
+import { openViewer, newState, BGS } from "./viewer.js?v=20261226";
+import { renderHome, PIPELINE } from "./home.js?v=20261226";
+import { startFluid } from "./fluid.js?v=20261226";
+import { shrinkVideo } from "./shrink.js?v=20261226";
+import { openCapture, canCapture } from "./capture.js?v=20261226";
+import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261226";
+import { adminUrl, fetchDashboard, dashboardHtml } from "./admin.js?v=20261226";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -45,7 +46,11 @@ const pips = (n, of = 3) => `<span class="pips" aria-label="${n} of ${of}">${Arr
 const fidelity = psnr => !psnr ? 0 : psnr >= 30 ? 3 : psnr >= 26 ? 2 : 1;
 const blocks = (frac, n = 12) => { const lit = frac > 0 ? Math.max(1, Math.round(frac * n)) : 0; return `<span class="blocks" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(frac * 100)}">${Array.from({ length: n }, (_, i) => `<i class="${i < lit ? "on" : ""}"></i>`).join("")}</span>`; };
 const dmy = iso => new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).toUpperCase();
-const subjOf = s => s.settings?.subject === "person" ? "Person" : s.settings?.values?.instances === "all" ? "Two objects" : "Object";
+const isRoom = s => s.settings?.subject === "room";
+const subjOf = s => isRoom(s) ? "Room" : s.settings?.subject === "person" ? "Person" : s.settings?.values?.instances === "all" ? "Several objects" : "Object";
+const outputsOf = s => isRoom(s) ? "Room clean · room" : "Alpha clean · alpha · RGB";
+// a room has no cut-out: its two files are the whole room, with and without the cleanup
+const variantName = (s, key, label) => isRoom(s) ? ({ alpha_clean: "Room clean", alpha: "Room" })[key] || label : label;
 const qualOf = s => ({ quick: "Smoke test", fast: "Quick", balanced: "Standard", high: "High" })[s.settings?.quality || "balanced"] || s.settings?.quality;
 const runsOn = s => (s.kaggle_name || "").startsWith("modal:") ? "Modal GPU" : s.kaggle_name ? "Kaggle GPU" : "Cloud GPU";
 const panel = (title, body, { tag = "", cls = "", h = "h2" } = {}) => `<section class="panel ${cls}"><div class="p-hd"><${h}>${title}</${h}>${tag ? `<span class="p-tag">${tag}</span>` : ""}</div>${body}</section>`;
@@ -168,7 +173,7 @@ async function scans() {
       ${rest.length ? `<h2 class="group">On file</h2><div class="files" id="g2"></div>` : ""}`
       : panel("No subjects on file", api.canUpload === false
         ? `<div class="empty"><p>Nothing here yet. Uploads open once scan storage is connected; until then you can look through every setting on the New scan page.</p><a class="btn" href="#/upload">See the settings</a></div>`
-        : `<div class="empty"><p>Film one slow loop, 10 to 60 seconds, around an object or a person. Then upload it here.</p><a class="btn primary" href="#/upload">Start a scan</a></div>`)}
+        : `<div class="empty"><p>Film one slow loop, 10 to 60 seconds, around an object or a person, or walk through a room. Then upload it here.</p><a class="btn primary" href="#/upload">Start a scan</a></div>`)}
   </div>`;
   const els = new Map(), sigs = new Map();
   for (const [gid, list] of [["#g1", inprog], ["#g2", rest]]) {
@@ -226,10 +231,28 @@ const TIERS = [
   { id: "balanced", name: "Standard", frames: 400, steps: 15000, splats: "400k", time: "≈ 35 min", note: "Sharp enough for most objects.", rec: true },
   { id: "high", name: "High", frames: 400, steps: 30000, splats: "600k", time: "≈ 60 min", note: "Twice the training. Best detail." },
 ];
+// what each choice does to the run (how), how to film it (tips), and the page's opening line (lead)
 const KINDS = [
-  { id: "object", name: "Object", note: "One thing on a table or the floor" },
-  { id: "person", name: "Person", note: "Hair, hands and clothes included" },
-  { id: "pair", name: "Two objects", note: "Keeps every detected object" },
+  { id: "object", name: "Object", note: "One thing on a table or the floor",
+    how: "One thing, cut out from its surroundings. You get the object on its own, plus an uncut version to compare it with.",
+    lead: "Film one slow loop around an object. Upload it here and the scan builds on a cloud GPU while you do something else.",
+    tips: [["One slow loop", "Walk all the way round. Fast moves blur the frames."], ["Fill the frame", "Keep the object centred and large in the picture."],
+           ["Same surroundings", "The camera path is worked out from the background, so leave it as it is."], ["Even light", "No flash. Shiny or see-through things scan poorly."]] },
+  { id: "person", name: "Person", note: "Hair, hands and clothes included",
+    how: "A person standing still, cut out from the room. Hair, hands and clothes are kept. They have to hold still for the whole loop.",
+    lead: "Film one slow loop around a person standing still. Upload it here and the scan builds on a cloud GPU while you do something else.",
+    tips: [["One slow loop", "Walk all the way round at the same distance."], ["Head to feet", "Hold the phone upright so the whole person fits."],
+           ["Holding still", "Arms slightly away from the body, eyes on one point."], ["Even light", "No flash, and no strong light behind them."]] },
+  { id: "pair", name: "Several objects", note: "A pair or a set, kept together",
+    how: "Things that belong together, such as a pair of shoes or three cups. Every one the detector finds is kept, so say what they are below.",
+    lead: "Film one slow loop around the group. Upload it here and the scan builds on a cloud GPU while you do something else.",
+    tips: [["One slow loop", "Walk all the way round the whole group."], ["Close together", "Leave small gaps so each one is seen from every side."],
+           ["Say what they are", "A word or two below, such as sandals, helps find all of them."], ["Even light", "No flash. Shiny or see-through things scan poorly."]] },
+  { id: "room", name: "Room", note: "The whole room, nothing cut out",
+    how: "A whole room with everything in it: walls, floor, furniture. Nothing is cut out, so the cut-out options under Advanced settings are ignored. You get the room, and a cleaned copy.",
+    lead: "Film a room from many places in it: along the walls, phone level, then tilted up, then down. The camera on this page shows which parts are still missing.",
+    tips: [["Walk the room", "Move along the walls, filming the far side. Turning on one spot gives no depth."], ["Three passes", "Phone level, then tilted up to the ceiling line, then down to the floor."],
+           ["Slow and steady", "About one step a second. Fast turns blur the frames."], ["Still and lit", "Lights on, nobody walking through. Mirrors and windows scan poorly."]] },
 ];
 const P = { schema: null, values: {} };
 async function loadSchema() { if (!P.schema) { const r = await fetch("schema.json", { cache: "no-cache" }); if (!r.ok) throw new Error("Could not load the settings list."); P.schema = await r.json(); } return P.schema; }
@@ -293,7 +316,7 @@ async function upload() {
   <div class="wrap">
     <div class="page-hd">
       <div><p class="eyebrow">New subject</p><h1>New scan</h1></div>
-      <p class="lead">Film one slow loop around an object or a person. Upload it here and the scan builds on a cloud GPU while you do something else.</p>
+      <p class="lead" id="upLead"></p>
     </div>
     <div class="grid">
       <div class="stack">
@@ -309,12 +332,8 @@ async function upload() {
               <span class="btn">Choose file</span>
             </div>
           </label>
-          <ol class="tips" aria-label="Filming notes">
-            <li><b>One slow loop</b><span>Walk all the way round. Fast moves blur the frames.</span></li>
-            <li><b>Fill the frame</b><span>Keep the subject centred and large in the picture.</span></li>
-            <li><b>Same surroundings</b><span>The camera path is worked out from the background.</span></li>
-            <li><b>Even light</b><span>No flash. Shiny or see-through things scan poorly.</span></li>
-          </ol>
+          <div class="bay-alt" id="camRow" hidden><button class="btn" id="cam" type="button">Film it here</button><p class="help">Opens this device's camera with a guide that shows which way to turn and what is still missing.</p></div>
+          <ol class="tips" aria-label="Filming notes" id="tips"></ol>
         </section>
 
         <section class="panel">
@@ -323,7 +342,8 @@ async function upload() {
             <label class="fl" for="title">Name</label>
             <input type="text" id="title" maxlength="60" placeholder="Desk mouse" autocomplete="off">
             <p class="fl" id="kindLbl">What is in the video?</p>
-            <div class="choices three" role="radiogroup" aria-labelledby="kindLbl" id="kinds"></div>
+            <div class="choices four" role="radiogroup" aria-labelledby="kindLbl" id="kinds"></div>
+            <p class="help" id="kindHelp"></p>
             <div id="whatWrap">
               <label class="fl" for="what">Describe it <span class="opt">optional</span></label>
               <input type="text" id="what" maxlength="80" placeholder="red mug" autocomplete="off">
@@ -434,13 +454,20 @@ async function upload() {
   function paintChoices() {
     $("#tiers").replaceChildren(...choice(TIERS, quality(), "tier", id => { P.values.quick = false; P.values.quality = id; refresh(); }));
     $("#kinds").replaceChildren(...choice(KINDS, kind, "kind", id => { kind = id; applyKind(); refresh(); }));
-    $("#whatWrap").hidden = kind === "person";
+    const k = KINDS.find(x => x.id === kind);
+    $("#whatWrap").hidden = kind === "person" || kind === "room";
+    $("#kindHelp").textContent = k.how; $("#upLead").textContent = k.lead;
+    $("#tips").innerHTML = k.tips.map(([b, t]) => `<li><b>${esc(b)}</b><span>${esc(t)}</span></li>`).join("");
   }
   function applyKind() {
     const what = $("#what").value.trim();
     if (kind === "person") { P.values.target = "person"; P.values.instances = "best"; }
+    else if (kind === "room") { P.values.target = "auto"; P.values.instances = "best"; }
     else { P.values.target = what || "auto"; P.values.instances = kind === "pair" ? "all" : "best"; }
   }
+  // the worker drops the cut-out options for a room and adds --scene=room (cloud/supabase_worker.py args_for); show the same command here
+  const ROOM_DROP = ["--target", "--instances", "--hint-engine", "--min-detect", "--hint-quality", "--matte-scale", "--despill", "--crop", "--rgb-arm", "--keep-bad"];
+  const flagsFor = v => { let f = buildFlags(v); if (kind === "room") f = f.filter(x => !ROOM_DROP.includes(x.split("=")[0])).concat("--scene=room"); else if (!f.includes("--rgb-arm")) f.push("--rgb-arm"); return f; };
   $("#what").addEventListener("input", () => { applyKind(); light(); });
   function summary() {
     const v = P.values, q = v.quality || "balanced", fr = v.frames || ({ fast: 150, balanced: 400, high: 400 }[q]), st = v.steps || ({ fast: 7000, balanced: 15000, high: 30000 }[q]);
@@ -451,13 +478,12 @@ async function upload() {
       ["Quality", esc(v.quick ? "Smoke test" : tier ? tier.name : q)],
       ["Frames", esc(String(v.quick ? 120 : fr))],
       ["Steps", esc(v.quick ? "3,000" : Number(st).toLocaleString("en-US"))],
-      ["Outputs", "Alpha clean · alpha · RGB"],
+      ["Outputs", kind === "room" ? "Room clean · room" : "Alpha clean · alpha · RGB"],
       ["Time", esc(v.quick ? "≈ 15 min" : tier ? tier.time : "–")],
       ["Runs on", "Cloud GPU"],
     ];
     $("#sum").innerHTML = rows.map(([k, val]) => `<div><dt>${k}</dt><dd>${val}</dd></div>`).join("");
-    let flags = []; try { flags = buildFlags(v); cmdOk = true; $("#cmderr").hidden = true; } catch (e) { cmdOk = false; $("#cmderr").hidden = false; $("#cmderr").textContent = e.message; }
-    if (!flags.includes("--rgb-arm")) flags.push("--rgb-arm");
+    let flags = []; try { flags = flagsFor(v); cmdOk = true; $("#cmderr").hidden = true; } catch (e) { cmdOk = false; $("#cmderr").hidden = false; $("#cmderr").textContent = e.message; }
     $("#cmd").textContent = ["python tools/run_pipeline.py", file ? `"${file.name}"` : "<video>", ...flags].join(" ");
     const ready = !!file && cmdOk && api.canUpload !== false;
     if (api.canUpload === false) $("#runnote").textContent = "Uploads are off until scan storage is connected. Every setting can still be tried.";
@@ -515,6 +541,12 @@ async function upload() {
     $("#runnote").textContent = "You can close this tab once the upload finishes. The scan keeps going."; summary();
   };
   $("#file").onchange = e => pick(e.target.files[0]);
+  // the guided camera: only where the browser can open a camera and record from it
+  $("#camRow").hidden = !canCapture();
+  $("#cam").onclick = async () => {
+    const f = await openCapture(kind, { maxMB: LIMITS.maxUploadMB - 4 });
+    if (f && g === gen) { pick(f); toast("Recording added. Check the name, then start the scan."); }
+  };
   ["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
   drop.addEventListener("drop", e => pick(e.dataTransfer.files[0]));
@@ -523,7 +555,7 @@ async function upload() {
     const btn = $("#start"), lab = $("#progLabel"), bar = $("#progBar"); btn.disabled = true; $("#prog").hidden = false;
     const setP = p => { bar.innerHTML = blocks(p, 16); btn.textContent = `${lab.dataset.v} ${Math.round(p * 100)} %`; };
     const v = { ...P.values };
-    const settings = { values: v, quality: v.quick ? "quick" : (v.quality || "balanced"), subject: String(v.target || "auto").toLowerCase() === "person" ? "person" : "auto" };
+    const settings = { values: v, quality: v.quick ? "quick" : (v.quality || "balanced"), subject: kind === "room" ? "room" : String(v.target || "auto").toLowerCase() === "person" ? "person" : "auto" };
     try {
       let f = file;
       if (f.size > LIMITS.maxUploadMB * 1e6) {
@@ -548,8 +580,8 @@ async function scan(id) {
 
   document.body.classList.add("viewer-open");
   const m = s.metrics || {}, made = VARIANTS.filter(([k]) => hasVariant(s, k));
-  const labelOf = k => (VARIANTS.find(v => v[0] === k) || [, k])[1];
-  const opts = sel => VARIANTS.map(([k, label]) => `<option value="${k}"${k === sel ? " selected" : ""}${hasVariant(s, k) ? "" : " disabled"}>${label}${hasVariant(s, k) ? "" : " (not made)"}</option>`).join("");
+  const room = isRoom(s), labelOf = k => variantName(s, k, (VARIANTS.find(v => v[0] === k) || [, k])[1]);
+  const opts = sel => VARIANTS.filter(([k]) => !room || hasVariant(s, k)).map(([k, label]) => `<option value="${k}"${k === sel ? " selected" : ""}${hasVariant(s, k) ? "" : " disabled"}>${variantName(s, k, label)}${hasVariant(s, k) ? "" : " (not made)"}</option>`).join("");
   const first = made.length ? made[0][0] : "alpha", second = (made.find(([k]) => k !== first) || [first])[0];
   view.innerHTML = `
   <div id="stage"><div class="pane" id="p0"><canvas aria-label="3D view of ${esc(s.title)}"></canvas><span class="tag" id="t0"></span></div><div class="pane" id="p1" hidden><canvas aria-label="Second 3D view"></canvas><span class="tag" id="t1"></span></div></div>
@@ -575,10 +607,10 @@ async function scan(id) {
     </div>
   </div>
   <div id="vmsg"><div><b id="ldTitle">Loading</b><span id="ldText"></span><div id="ldBar">${blocks(0, 16)}</div></div></div>
-  <div id="vhelp">Drag to orbit · right-drag or two fingers to pan · scroll or pinch to zoom</div>
+  <div id="vhelp">${room ? "You start inside the room · drag to look around · scroll or pinch to move in and out" : "Drag to orbit · right-drag or two fingers to pan · scroll or pinch to zoom"}</div>
   <div id="vinfo"></div>`;
   $("#more").onclick = () => { const open = $("#vmore").classList.toggle("open"); $("#more").setAttribute("aria-expanded", String(open)); $("#more").textContent = open ? "Less" : "More"; };
-  const state = newState(!!(s.flip ?? m.flip)), V = [null, null], cur = [first, second];
+  const state = newState(!!(s.flip ?? m.flip), room ? 0.45 : 2.6), V = [null, null], cur = [first, second];   // a room is entered, not circled
   viewers = V;
   let alive = true; const loop = () => { if (!alive || !document.body.classList.contains("viewer-open")) return; if (state.spin) { state.spinA += 0.006; state.v++; } requestAnimationFrame(loop); }; requestAnimationFrame(loop);
   stopLoop = () => { alive = false; };
@@ -607,7 +639,7 @@ async function scan(id) {
   view.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { state[b.dataset.t] = !state[b.dataset.t]; state.v++; press(); });
   $("#size").oninput = e => { state.size = +e.target.value; state.v++; };
   $("#bg").onclick = () => { state.bg = (state.bg + 1) % BGS.length; state.v++; $("#bg").textContent = BGS[state.bg][0]; $("#stage").style.background = `rgb(${BGS[state.bg][1].map(c => Math.round(c * 255)).join(",")})`; };
-  $("#reset").onclick = () => { Object.assign(state, { yaw: 0.6, pitch: 0.2, dist: 2.6, panX: 0, panY: 0, spinA: 0, size: 1 }); $("#size").value = 1; state.v++; };
+  $("#reset").onclick = () => { Object.assign(state, { yaw: 0.6, pitch: 0.2, dist: state.home, panX: 0, panY: 0, spinA: 0, size: 1 }); $("#size").value = 1; state.v++; };
   $("#shot").onclick = () => {
     const cvs = [...view.querySelectorAll(`#stage .pane:not([hidden]) canvas${state.ascii ? ".ascii-ov" : ":not(.ascii-ov)"}`)]; if (!cvs.length) return;
     const out = document.createElement("canvas"); out.width = cvs.reduce((t, c) => t + c.width, 0); out.height = Math.max(...cvs.map(c => c.height));
@@ -629,7 +661,7 @@ const LEAD = {
   uploaded: "Your video is uploaded and in line for a cloud GPU. You can close this tab; the scan shows up in Scans when it's ready.",
   queued: "A GPU has been asked for. You can close this tab; the scan shows up in Scans when it's ready.",
   running: "Building on a cloud GPU. You can close this tab; the scan keeps going and shows up in Scans when it's ready.",
-  fetching: "The run is finished and the three versions of your scan are being saved.",
+  fetching: "The run is finished and the versions of your scan are being saved.",
   failed: "This scan stopped. You can start it again with the same video and settings.",
   reshoot: "This video can't be turned into a scan. Starting it again would stop at the same place: film it again and upload the new video.",
 };
@@ -674,7 +706,7 @@ function workPage(s) {
       ["Video", mb(s.video_bytes)],
       ["Subject", esc(subjOf(s))],
       ["Quality", esc(qualOf(s))],
-      ["Outputs", "Alpha clean · alpha · RGB"],
+      ["Outputs", outputsOf(s)],
       ["Runs on", esc(runsOn(s))],
     ]) + `<div class="pad btn-col">${reshoot ? `<a class="btn primary big" href="#/upload">New scan</a>` : failed ? `<button class="btn primary big" id="retry">Start again</button>` : ""}<a class="btn" href="#/scans">Back to scans</a><button class="btn danger" id="del">Delete scan</button></div>`, { cls: "sheet" });
     $("#del").onclick = () => removeScan(s);
@@ -697,8 +729,8 @@ function waitText(s, pr) {
     uploading: "Uploading your video.",
     uploaded: "Your video is uploaded. New uploads are picked up within about 2 minutes.",
     queued: "Waiting for a GPU. On Modal this takes seconds; on Kaggle it can take a while at busy times.",
-    running: "Finding the camera path, cutting out the subject and training the splats. This takes 20 to 60 minutes.",
-    fetching: "Almost done: saving the three versions of your scan.",
+    running: isRoom(s) ? "Finding the camera path and training the splats on the whole picture. This takes 20 to 60 minutes." : "Finding the camera path, cutting out the subject and training the splats. This takes 20 to 60 minutes.",
+    fetching: "Almost done: saving the versions of your scan.",
   }[s.status] || "";
 }
 async function removeScan(s) {

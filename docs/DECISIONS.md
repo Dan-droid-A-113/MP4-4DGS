@@ -20,3 +20,26 @@ Note on D-007: when D-005 is acted on, `ck-3dgs-work/` is not the final repo. It
 
 ## D-012 (2026-12-02): local web UI is a stdlib Python server + single HTML page
 majja3d runs on 127.0.0.1, builds pipeline commands from a fixed option whitelist, and shows per-option help with our own evidence. Chosen over a hosted page because the pipeline must run on the laptop GPU and videos stay local. Despill exposed but flagged as no effect until the pipeline trains on CorridorKey foreground colours.
+
+## D-013 (2026-12-25): hosted scans are turned upright from the camera path
+Scans looked upside down or tilted. Cause: the `.ply` keeps COLMAP's arbitrary world axes and the web viewer applied a
+fixed half-turn (it assumed up = −Y). Measured on 23 local jobs, against the normal of the largest flat surface in
+COLMAP's sparse points (21 jobs had one holding at least 25% of the points): the fixed half-turn is off by a median of
+31.6°, worst 84.0°, 17 of 21 over 15°. Averaging the cameras' up axes is no better when the phone is tilted down at
+the subject, which is the usual way to film.
+
+Chosen: `cloud/orient.py`, run by the Modal worker after a successful run. Up = the normal of the plane spanned by the
+cameras' right axes when that plane is clear ("level"); otherwise the normal of the plane of camera positions when
+they form a loop ("ring"); otherwise leave the files alone. The sign comes from the mean camera up. The file is
+rotated so up is exactly −Y: positions, normals, splat rotations and the view-dependent colour (spherical harmonics,
+rotated band by band) all turn together. Result on the same 21 jobs: median 5.2°, worst 31.6°, 3 over 15° (two
+250-frame runs of one hard clip, placed by the ring rule, and one left as it was).
+
+Not done: old scans cannot be re-levelled (their camera poses were not kept); the Kaggle path does not run the step;
+the step has not run inside Modal yet, only locally on the same inputs.
+
+## D-014 (2026-12-25): a Room scan is the alpha pipeline with a full matte
+A room has no subject to cut out. Rather than add a second training path, `--scene room` skips detection and matting,
+writes a matte that is 1 everywhere, and trains only the alpha arm, which with that matte is plain RGB training. The
+dataset, evaluation, cleanup and upload code are unchanged. The trainer raises its scene scale from the 3D points
+when the cameras are clustered (a person turning in the middle of a room). Not yet run on a GPU.

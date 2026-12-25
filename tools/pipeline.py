@@ -1,8 +1,9 @@
 """Video -> poses -> auto hints -> CorridorKey alpha -> alpha-aware Brush splat. Run with gs-env python:
     gs-env\\Scripts\\python.exe tools\\pipeline.py <video> [<video> ...] [options]
 Stages (resumable, state in jobs/<name>/state.json): extract, preflight, poses, hints, matte, alpha, dataset, train, clean, report.
-Each heavy stage runs as a subprocess in the interpreter that has its dependencies (gs-env: pycolmap/cv2; venv: torch/CorridorKey/transformers)."""
-import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, threading, time
+Each heavy stage runs as a subprocess in the interpreter that has its dependencies (gs-env: pycolmap/cv2; venv: torch/CorridorKey/transformers).
+--scene room: nothing is cut out. The hints and matte stages are skipped, every frame gets a full matte, and one model of the whole picture is trained."""
+import argparse, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,9 +29,9 @@ STAGE_DEPS = {"extract": [], "preflight": ["extract"], "poses": ["extract"], "hi
               "dataset": ["alpha", "poses"], "train": ["dataset"], "clean": ["train"], "report": ["train", "dataset"]}
 STAGE_CFG = {"extract": ["video_sig", "frames", "short_side"], "preflight": [],
              "poses": ["features", "overlap", "matcher", "select", "frames", "sfm", "mapper", "feature_type", "gpu"],
-             "hints": ["target", "min_detect", "hint_engine", "manual_sig", "instances"], "matte": ["hint_quality", "matte_scale", "despill"], "alpha": [],
+             "hints": ["target", "min_detect", "hint_engine", "manual_sig", "instances", "scene"], "matte": ["hint_quality", "matte_scale", "despill"], "alpha": [],
              "dataset": ["rgb_arm", "drop_bad", "eval", "eval_gap", "crop"],
-             "train": ["steps", "max_splats", "train_res", "rgb_arm", "eval", "eval_gap", "brush_args", "trainer", "alpha_w"], "clean": ["no_clean"], "report": ["rgb_arm", "steps", "eval"]}
+             "train": ["steps", "max_splats", "train_res", "rgb_arm", "eval", "eval_gap", "brush_args", "trainer", "alpha_w", "scene"], "clean": ["no_clean"], "report": ["rgb_arm", "steps", "eval"]}
 STAGE_FILES = {"extract": [], "preflight": ["pipe_stage_preflight.py"], "poses": ["pipe_stage_poses.py", "keyframes.py"],
                "hints": ["pipe_stage_hints.py", "pipe_stage_hints_text.py"], "matte": [], "alpha": ["pipe_stage_alpha.py"],
                "dataset": ["pipe_stage_dataset.py"], "train": ["../cloud/gsplat_train.py"], "clean": ["pipe_stage_clean.py"], "report": ["pipe_stage_report.py"]}
@@ -39,7 +40,8 @@ STAGE_FILES = {"extract": [], "preflight": ["pipe_stage_preflight.py"], "poses":
 def fingerprint(stage, cfg, st):
     h = hashlib.md5()
     brush = stage == "train" and cfg.get("trainer", "brush") == "brush"   # keep old Brush jobs cached: the gsplat-only inputs do not count for them
-    h.update(json.dumps({k: cfg.get(k) for k in STAGE_CFG[stage] if not (brush and k in ("trainer", "alpha_w"))}, sort_keys=True).encode())
+    subject = cfg.get("scene", "subject") == "subject"                    # and old jobs from before --scene existed
+    h.update(json.dumps({k: cfg.get(k) for k in STAGE_CFG[stage] if not (brush and k in ("trainer", "alpha_w")) and not (subject and k == "scene")}, sort_keys=True).encode())
     for f in STAGE_FILES[stage]:
         if brush and f.startswith("../cloud/"):
             continue
@@ -159,6 +161,17 @@ def rj(job, rel):
 def st_extract(job, cfg):
     src = Path(cfg["video"])
     info = probe(src)
+    if not info["duration"]:
+        # A video recorded in a browser (the site's camera, or a video the site shrank) carries no length in its header. Without it
+        # every single frame would be extracted, several times more than asked for. Copying the streams into a new file writes the length.
+        fixed = job / ("source_fixed" + (src.suffix if src.suffix.lower() in (".webm", ".mkv", ".mp4", ".mov") else ".mkv"))
+        try:
+            run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-map", "0:v:0", "-c", "copy", fixed])
+            fi = probe(fixed)
+            if fi["duration"]:
+                say(f"the video had no length in its header (a browser recording); rewrote it: {fi['duration']:.1f} s"); src, info = fixed, fi
+        except Exception as e:  # noqa
+            say("could not rewrite the video header:", e)
     want = 2 * cfg["frames"]  # candidates; the poses stage keeps the sharpest of every 2
     dest = job / "frames_all"
     if dest.exists():
@@ -172,6 +185,7 @@ def st_extract(job, cfg):
     run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-vf", vf, "-q:v", "2", "-start_number", "0", dest / "%06d.jpg"])
     n = len(list(dest.glob("*.jpg")))
     say("candidate frames", n)
+    (job / "source_fixed.webm").unlink(missing_ok=True); (job / "source_fixed.mkv").unlink(missing_ok=True); (job / "source_fixed.mp4").unlink(missing_ok=True); (job / "source_fixed.mov").unlink(missing_ok=True)
     if n < 30:
         raise RuntimeError(f"only {n} frames extracted; need a clip of at least a few seconds that moves around the object")
 
@@ -204,7 +218,22 @@ def hint_engine(cfg):
     return e
 
 
+def is_room(cfg):
+    return cfg.get("scene") == "room"
+
+
+def white_png16(path, side=8):
+    """A small all-white 16-bit grey PNG (the dataset stage resizes a matte to the frame size)."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    rows = (b"\x00" + b"\xff" * (2 * side)) * side
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 16, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def st_hints(job, cfg):
+    if is_room(cfg):
+        say("room scan: nothing is cut out, so no hint masks are made")
+        return
     manual = job / "hints_manual"
     out = job / "matte" / "hints"
     if manual.exists() and any(manual.glob("*.png")):
@@ -234,6 +263,9 @@ def st_hints(job, cfg):
 
 
 def st_matte(job, cfg):
+    if is_room(cfg):
+        say("room scan: matting skipped, the whole picture is kept")
+        return
     m = job / "matte"
     frames = m / "frames"
     if frames.exists():
@@ -263,6 +295,15 @@ def st_matte(job, cfg):
 
 
 def st_alpha(job, cfg):
+    if is_room(cfg):
+        out = job / "alpha_png16"
+        shutil.rmtree(out, ignore_errors=True); out.mkdir(parents=True)
+        (job / "reports" / "matte_check.json").unlink(missing_ok=True)
+        imgs = sorted((job / "images").glob("*.jpg"))
+        for p in imgs:
+            white_png16(out / f"alpha_{int(p.name.split('_')[0]):06d}.png")
+        say(f"room scan: wrote a full matte for {len(imgs)} frames")
+        return
     run([CK, TOOLS / "pipe_stage_alpha.py", job])
     shutil.rmtree(job / "matte" / "out", ignore_errors=True)  # EXRs no longer needed (PNG16 kept)
     mc = rj(job, "reports/matte_check.json") or {}
@@ -292,7 +333,8 @@ def train_arm(job, cfg, arm, max_splats):
         # gsplat (PyTorch) trainer for machines without Brush/Vulkan (Kaggle, Colab). Same dataset, same eval-image layout, same PLY fields.
         run([GS, ROOT / "cloud" / "gsplat_train.py", job / "brush_data" / arm, outd, "--steps", str(cfg["steps"]), "--max-splats", str(max_splats),
              "--long-side", str(cfg["train_res"]), "--seed", "42", "--alpha-w", str(cfg.get("alpha_w", 0.1)) if arm == "alpha" else "0",
-             "--eval-dir", outd / f"eval_{cfg['steps']}", "--ply-path", outd / f"{cfg['slug']}_{arm}_{cfg['steps']}.ply"])
+             "--eval-dir", outd / f"eval_{cfg['steps']}", "--ply-path", outd / f"{cfg['slug']}_{arm}_{cfg['steps']}.ply"]
+            + (["--scene", "room"] if is_room(cfg) else []))
     else:
       run([BRUSH, job / "brush_data" / arm, "--total-steps", str(cfg["steps"]), "--max-splats", str(max_splats),
            "--max-resolution", str(cfg["train_res"]), "--eval-split-every", "8", "--eval-every", str(cfg["steps"]),
@@ -424,13 +466,15 @@ def process(video: Path, a):
            "drop_bad": not a.keep_bad, "no_clean": a.no_clean, "quality": a.quality,
            "select": a.select, "sfm": a.sfm, "mapper": a.mapper, "feature_type": a.feature_type, "gpu": not a.no_gpu,
            "eval": a.eval, "eval_gap": a.eval_gap, "crop": a.crop, "brush_args": a.brush_args, "trainer": a.trainer, "alpha_w": a.alpha_w,
-           "hint_quality": a.hint_quality, "matte_scale": a.matte_scale, "despill": a.despill,
+           "hint_quality": a.hint_quality, "matte_scale": a.matte_scale, "despill": a.despill, "scene": a.scene,
            "video_sig": f"{video.stat().st_size}-{int(video.stat().st_mtime)}"}
+    if a.scene == "room":      # one model of everything: there is no cut-out version to compare with, and no object box to crop to
+        cfg["rgb_arm"], cfg["crop"] = False, "off"
     hm = job / "hints_manual"
     cfg["manual_sig"] = hashlib.md5(" ".join(f"{q.name}:{q.stat().st_size}" for q in sorted(hm.glob("*.png"))).encode()).hexdigest() if hm.exists() else None
     (job / "config.json").write_text(json.dumps(cfg, indent=1))
     st = load_state(job)
-    say(f"=== job {slug}: {video.name} ({frames} frames, {steps} steps, quality {a.quality}{', quick' if a.quick else ''}) ===")
+    say(f"=== job {slug}: {video.name} ({frames} frames, {steps} steps, quality {a.quality}{', quick' if a.quick else ''}{', room scan' if a.scene == 'room' else ''}) ===")
     start = STAGES.index(a.from_stage) if a.from_stage else 0
     stop = STAGES.index(a.stop_after) if a.stop_after else len(STAGES) - 1
     redo = set(a.redo or [])
@@ -483,6 +527,7 @@ def main():
     ap.add_argument("--frames", type=int, help="override frames kept"); ap.add_argument("--steps", type=int, help="override Brush steps")
     ap.add_argument("--max-splats", type=int, help="override splat cap")
     ap.add_argument("--quick", action="store_true", help="smoke test: 120 frames, 3000 steps")
+    ap.add_argument("--scene", choices=("subject", "room"), default="subject", help="subject: cut one thing out of the video (default). room: keep the whole picture, no matting; film the room from many places, not from one spot")
     ap.add_argument("--target", default="auto", help='what to cut out: auto (most prominent non-person COCO class), a COCO class, or any text like "red mug"')
     ap.add_argument("--hint-engine", choices=("auto", "rcnn", "dino"), default="auto", help="auto: Mask R-CNN for COCO/auto, Grounding DINO + SAM2 for other text")
     ap.add_argument("--instances", choices=["best", "all"], default="best", help="text hints: one box per frame (best) or union of all detections (all), e.g. a pair of shoes")
