@@ -105,3 +105,21 @@ median error 4.5 -> 1.3 degrees, worst 10.8 -> 6.9. With the poses of all 23 loc
 
 The viewer turns past the poles and can be tilted (Alt-drag, or a two-finger twist), Reset returns to upright, and "Flip up" is gone.
 Scans made before D-013 stay tilted: their camera poses were not kept.
+
+Added the same day: the viewer stands such an old scan straight when its cut-out is long and thin (more than 8 to 1 in variance) and within
+35 degrees of vertical, which means a standing person (`longAxis` in splat-worker.js). On the owner's scan the body axis and the floor in the RGB
+version agree within about 3 degrees; the lean removed is 17. Of 15 local models only the one of a standing person qualifies. The file itself is not changed.
+
+## D-020: Drone mode, and scans that appear while they load (2026-12-26)
+The viewer has two cameras: Orbit turns the scan, Drone flies through it (`web/js/drone.js`). Both describe the same view, so switching changes
+nothing on screen. W A S D or the arrows fly along the view, E and Q go up and down, Shift is three times faster, dragging looks, double-click
+flies to that spot; on a touch screen a stick, two buttons and double-tap do the same, and a gamepad works. The speed follows the distance to what
+is ahead, so a mug and a room need no setting. Room scans open in Drone. Flight stops 12 scan sizes from the middle. With "reduce motion" on, the
+automatic flights are shortened to 40 %, not removed: a jump without movement loses the visitor.
+
+Download, decoding, sorting and distance checks moved to `web/js/splat-worker.js`. The first 6,000 splats are drawn as soon as they arrive, bigger
+than real until the rest is there; splat order in our files is spatially mixed, so this is the whole scene, only thinner. Colour range is
+estimated from that first part and corrected at the end if it was off. On the owner's laptop (Intel UHD, local server): longest freeze when
+opening a room 418 -> 87 ms, first picture 498 -> 174 ms; at 4 MB/s a 40 MB scan shows after about 1 s instead of 11. The finished picture is the same
+as before (mean difference under 0.2 of 255). While the camera moves, a slow graphics chip draws at 75 or 55 % resolution, and in full when it stops.
+Not tested: a real phone, a real gamepad.

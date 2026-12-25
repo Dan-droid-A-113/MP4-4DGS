@@ -1,5 +1,5 @@
-import { startFluid } from "./fluid.js?v=20261229";
-import { asciiHands } from "./ascii.js?v=20261229";
+import { startFluid } from "./fluid.js?v=20261230";
+import { asciiHands } from "./ascii.js?v=20261230";
 // Landing page: the phosphor hands with blue ink flowing between the fingertips, a scanner HUD, and a short dossier.
 
 // The ten pipeline stages, in order: id (tools/pipeline.py STAGES), name, what it does, share of the run time (pipeline.py WEIGHT).

@@ -1,11 +1,12 @@
-import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261229";
-import { openViewer, newState, BGS } from "./viewer.js?v=20261229";
-import { renderHome, PIPELINE } from "./home.js?v=20261229";
-import { startFluid } from "./fluid.js?v=20261229";
-import { shrinkVideo } from "./shrink.js?v=20261229";
-import { openCapture, canCapture } from "./capture.js?v=20261229";
-import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261229";
-import { adminUrl, fetchDashboard, dashboardHtml, reportCsv } from "./admin.js?v=20261229";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261230";
+import { openViewer, newState, BGS } from "./viewer.js?v=20261230";
+import { createPilot } from "./drone.js?v=20261230";
+import { renderHome, PIPELINE } from "./home.js?v=20261230";
+import { startFluid } from "./fluid.js?v=20261230";
+import { shrinkVideo } from "./shrink.js?v=20261230";
+import { openCapture, canCapture } from "./capture.js?v=20261230";
+import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261230";
+import { adminUrl, fetchDashboard, dashboardHtml, reportCsv } from "./admin.js?v=20261230";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -627,13 +628,34 @@ async function scan(id) {
     </div>
   </div>
   <div id="vmsg"><div><b id="ldTitle">Loading</b><span id="ldText"></span><div id="ldBar">${blocks(0, 16)}</div></div></div>
-  <div id="vhelp">${room ? "You start inside the room · drag to look around · scroll or pinch to move in and out" : matchMedia("(pointer: coarse)").matches ? "Drag to turn · two fingers to move, zoom and tilt" : "Drag to turn · Alt-drag to tilt · right-drag to move · scroll to zoom"}</div>
-  <div id="vinfo"></div>`;
+  <div id="fly" hidden>
+    <div id="stick" role="img" aria-label="Fly: push forward, back, left or right"><i></i></div>
+    <div id="lift"><button class="b" id="liftUp">Up</button><button class="b" id="liftDown">Down</button></div>
+  </div>
+  <div id="vmode" role="group" aria-label="Camera">
+    <button class="b" id="mOrbit" aria-pressed="true" title="Turn the scan in front of you">Orbit</button><button class="b" id="mDrone" aria-pressed="false" title="Fly through the scan (or just press W, A, S or D)">Drone</button><button class="b" id="mRate" hidden title="How fast the drone flies (+ and -)">Speed 1×</button>
+  </div>
+  <div id="vhelp"></div>
+  <div id="vinfo"></div>
+  <div id="vload" role="progressbar" aria-label="Loading the rest of the scan" hidden><i></i></div>`;
   $("#more").onclick = () => { const open = $("#vmore").classList.toggle("open"); $("#more").setAttribute("aria-expanded", String(open)); $("#more").textContent = open ? "Less" : "More"; };
-  const state = newState(room && !m.view ? 0.45 : 2.6, m.view), V = [null, null], cur = [first, second];   // a room is entered, not circled
+  const state = newState(room && !m.view ? 0.45 : 2.6, m.view, !m.upright && !room), V = [null, null], cur = [first, second];   // a room is entered, not circled
   viewers = V;
   let alive = true; const loop = () => { if (!alive || !document.body.classList.contains("viewer-open")) return; if (state.spin) { state.spinA += 0.006; state.v++; } requestAnimationFrame(loop); }; requestAnimationFrame(loop);
-  stopLoop = () => { alive = false; };
+  const touch = matchMedia("(pointer: coarse)").matches;
+  const HELP = { orbit: touch ? "Drag to turn · two fingers to move, zoom and tilt" : "Drag to turn · scroll to zoom · right-drag to move · Alt-drag to tilt",
+    drone: touch ? "Stick to fly · drag to look · double-tap to go there" : "WASD to fly · E up · Q down · drag to look · Shift faster · double-click to go there" };
+  let flew = false;
+  const pilot = createPilot(state, { stick: $("#stick"), knob: $("#stick i"), up: $("#liftUp"), down: $("#liftDown") }, {
+    onMode(mode) { const fly = mode === "drone"; $("#mOrbit").setAttribute("aria-pressed", String(!fly)); $("#mDrone").setAttribute("aria-pressed", String(fly)); $("#mRate").hidden = !fly; $("#fly").hidden = !fly; $("#vhelp").textContent = HELP[mode]; document.body.classList.toggle("flying", fly);
+      if (fly && state.spin) { state.spin = false; press(); }      // nobody flies through a turning scan
+      if (fly && touch && !flew) { flew = true; toast(HELP.drone, 5000); } },
+    onRate(r) { $("#mRate").textContent = `Speed ${r}×`; },
+  });
+  $("#vhelp").textContent = HELP.orbit;
+  $("#mOrbit").onclick = e => { pilot.leave(); e.currentTarget.blur(); }; $("#mDrone").onclick = e => { pilot.enter(); e.currentTarget.blur(); }; $("#mRate").onclick = () => pilot.nextRate();
+  if (room) pilot.enter();                                 // a room is something to be in, not to turn
+  stopLoop = () => { alive = false; pilot.destroy(); document.body.classList.remove("flying"); };
   const comparing = () => !$("#p1").hidden;
   const info = () => {
     const n = k => m.counts?.[k] ?? (k === "alpha_clean" || !m.files ? m.splats : null);
@@ -643,6 +665,7 @@ async function scan(id) {
     $("#t0").textContent = comparing() ? labelOf(cur[0]) : ""; $("#t1").textContent = labelOf(cur[1]);
     $("#t0").hidden = !comparing();
   };
+  const loads = [null, null];
   const load = async i => {
     const key = cur[i]; if (V[i]) { V[i].destroy(); V[i] = null; }
     const pane = $("#p" + i), old = pane.querySelector("canvas"), cv = old.cloneNode(false); old.replaceWith(cv);
@@ -650,16 +673,19 @@ async function scan(id) {
     try {
       const url = await api.plyUrl(s, key);
       if (i === 0) { $("#dl").href = url; $("#dl").download = `${(s.title || "scan").replace(/[^\w-]+/g, "_")}_${key}.ply`; }
-      const v = await openViewer(cv, url, { state, whole: room || key === "rgb", onProgress: (p, got) => { $("#ldBar").innerHTML = blocks(p ?? 0.5, 16); $("#ldText").textContent = mb(got); } });
-      if (!alive) return v.destroy();
+      const mine = loads[i] = {}, bar = p => { const b = $("#vload"); if (alive && b && loads[i] === mine) { b.hidden = p === null; b.firstChild.style.width = `${(p || 0) * 100}%`; } };
+      const v = await openViewer(cv, url, { state, whole: room || key === "rgb",
+        onProgress: (p, got) => { if (!alive) return; if ($("#vmsg").hidden) bar(p ?? 0.5); else { $("#ldBar").innerHTML = blocks(p ?? 0.5, 16); $("#ldText").textContent = mb(got); } },
+        onDone: () => bar(null), onError: msg => { bar(null); if (alive) toast(`Only part of the scan could be loaded: ${msg}`, 6000); } });
+      if (!alive || loads[i] !== mine) return v.destroy();
       V[i] = v; $("#vmsg").hidden = true; info();
     } catch (e) { $("#ldTitle").textContent = "Could not load the scan"; $("#ldText").textContent = e.message || String(e); }
   };
   const press = () => view.querySelectorAll("[data-t]").forEach(b => b.setAttribute("aria-pressed", String(!!state[b.dataset.t])));
-  view.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { state[b.dataset.t] = !state[b.dataset.t]; state.v++; press(); });
+  view.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { state[b.dataset.t] = !state[b.dataset.t]; if (state.spin && b.dataset.t === "spin") pilot.leave(); state.v++; press(); });
   $("#size").oninput = e => { state.size = +e.target.value; state.v++; };
   $("#bg").onclick = () => { state.bg = (state.bg + 1) % BGS.length; state.v++; $("#bg").textContent = BGS[state.bg][0]; $("#stage").style.background = `rgb(${BGS[state.bg][1].map(c => Math.round(c * 255)).join(",")})`; };
-  $("#reset").onclick = () => { Object.assign(state, state.home, { panX: 0, panY: 0, spinA: 0, size: 1 }); $("#size").value = 1; state.v++; };
+  $("#reset").onclick = () => { state.size = 1; $("#size").value = 1; pilot.reset(); };
   $("#shot").onclick = () => {
     const cvs = [...view.querySelectorAll(`#stage .pane:not([hidden]) canvas${state.ascii ? ".ascii-ov" : ":not(.ascii-ov)"}`)]; if (!cvs.length) return;
     const out = document.createElement("canvas"); out.width = cvs.reduce((t, c) => t + c.width, 0); out.height = Math.max(...cvs.map(c => c.height));
@@ -671,8 +697,8 @@ async function scan(id) {
     if (on && !V[1]) await load(1); else if (!on && V[1]) { V[1].destroy(); V[1] = null; }
     info();
   };
-  $("#f0").onchange = e => { cur[0] = e.target.value; load(0); };
-  $("#f1").onchange = e => { cur[1] = e.target.value; load(1); };
+  $("#f0").onchange = e => { e.target.blur(); cur[0] = e.target.value; load(0); };
+  $("#f1").onchange = e => { e.target.blur(); cur[1] = e.target.value; load(1); };
   $("#del").onclick = () => removeScan(s);
   press(); await load(0);
 }

@@ -1,5 +1,6 @@
-// WebGL2 Gaussian-splat renderer (moved from ui/majja3d/viewer.html): PLY parsing, depth sort worker, instanced quads.
-// Exports: M4, parsePly(arrayBuffer), Splats(canvas)
+// WebGL2 Gaussian-splat renderer (moved from ui/majja3d/viewer.html): instanced quads, drawn back to front.
+// Download, PLY decoding and depth sort run in splat-worker.js; what arrives from there is drawn at once, so a scan fills in while it loads.
+// Exports: M4, Splats(canvas)
 /* ---------------- small matrix helpers (column-major, OpenGL style) ---------------- */
 const M4 = {
   ident: () => new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
@@ -13,84 +14,10 @@ const M4 = {
   rotX180() { return new Float32Array([1,0,0,0, 0,-1,0,0, 0,0,-1,0, 0,0,0,1]); },
 };
 
-/* ---------------- PLY parsing (binary little endian, any property order) ---------------- */
-const TSIZE = { char: 1, int8: 1, uchar: 1, uint8: 1, short: 2, int16: 2, ushort: 2, uint16: 2, int: 4, int32: 4, uint: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8 };
-function parsePly(buf) {
-  const u8 = new Uint8Array(buf);
-  const head = new TextDecoder("latin1").decode(u8.subarray(0, Math.min(u8.length, 1 << 16)));
-  const he = head.indexOf("end_header"); if (he < 0) throw new Error("Not a PLY file");
-  let off = he + 10; if (u8[off] === 13) off++; if (u8[off] === 10) off++;
-  const lines = head.slice(0, he).split(/\r?\n/);
-  if (!/binary_little_endian/.test(head.slice(0, he))) throw new Error("Only binary little-endian PLY files are supported");
-  let n = 0, inV = false; const props = [];
-  for (const L of lines) { const w = L.trim().split(/\s+/); if (w[0] === "element") { inV = w[1] === "vertex"; if (inV) n = +w[2]; else if (n) break; } else if (w[0] === "property" && inV) { if (w[1] === "list") throw new Error("Unsupported PLY"); props.push({ type: w[1], name: w[2] }); } }
-  let stride = 0; for (const p of props) { p.off = stride; p.sz = TSIZE[p.type]; if (!p.sz) throw new Error("Unknown type " + p.type); stride += p.sz; }
-  if (off + n * stride > u8.length) throw new Error("File is truncated");
-  const dv = new DataView(buf, off); const by = {}; for (const p of props) by[p.name] = p;
-  const get = nm => { const p = by[nm]; if (!p) return null; const o = p.off; switch (p.type) { case "float": case "float32": return i => dv.getFloat32(i * stride + o, true); case "double": case "float64": return i => dv.getFloat64(i * stride + o, true); case "uchar": case "uint8": return i => dv.getUint8(i * stride + o); case "char": case "int8": return i => dv.getInt8(i * stride + o); case "short": case "int16": return i => dv.getInt16(i * stride + o, true); case "ushort": case "uint16": return i => dv.getUint16(i * stride + o, true); case "int": case "int32": return i => dv.getInt32(i * stride + o, true); default: return i => dv.getUint32(i * stride + o, true); } };
-  const gx = get("x"), gy = get("y"), gz = get("z"); if (!gx || !gy || !gz) throw new Error("PLY has no x/y/z");
-  const gs = [get("scale_0"), get("scale_1"), get("scale_2")], gq = [get("rot_0"), get("rot_1"), get("rot_2"), get("rot_3")], go = get("opacity");
-  const gd = [get("f_dc_0"), get("f_dc_1"), get("f_dc_2")], gc = [get("red"), get("green"), get("blue")];
-  // view-dependent colour. Band 1: 3 numbers per channel, squeezed to 7 bits each into the two spare words of a splat.
-  // Bands 2 and 3: 12 numbers per channel, 8 bits each, in a texture of their own that only exists when the file has them.
-  const nr = props.filter(p => p.name.startsWith("f_rest_")).length / 3, gr = nr >= 3 ? [0, 1, 2].flatMap(c => [0, 1, 2].map(k => get("f_rest_" + (c * nr + k)))) : null;
-  let shR = 0;
-  if (gr) { const v = [], st = Math.max(1, Math.floor(n / 20000)); for (let i = 0; i < n; i += st) for (const g of gr) { const a = Math.abs(g(i)); if (isFinite(a)) v.push(a); } v.sort((p, q) => p - q); shR = v[Math.floor(v.length * 0.995)] || 0; }
-  const hi = nr >= 8 ? [0, 1, 2].flatMap(c => Array.from({ length: 12 }, (_, k) => 3 + k < nr ? get("f_rest_" + (c * nr + 3 + k)) : null)) : null;
-  let hiR = 0;
-  if (hi) { const v = [], st = Math.max(1, Math.floor(n / 5000)); for (let i = 0; i < n; i += st) for (const g of hi) if (g) { const a = Math.abs(g(i)); if (isFinite(a)) v.push(a); } v.sort((p, q) => p - q); hiR = v[Math.floor(v.length * 0.995)] || 0; }
-  const q7 = v => Math.round(Math.max(-1, Math.min(1, (v || 0) / shR)) * 63) + 64;
-  const splat = !!(gs[0] && gq[0]);
-  const TEXW = 1024 * 3, rows = Math.ceil(n / 1024), tex = new Uint32Array(TEXW * rows * 4), tf = new Float32Array(tex.buffer);
-  const hb = hiR ? new Int8Array(TEXW * rows * 16) : null;
-  const pos = new Float32Array(n * 3); let keep = 0; const C0 = 0.28209479177387814;
-  for (let i = 0; i < n; i++) {
-    const x = gx(i), y = gy(i), z = gz(i); if (!(isFinite(x) && isFinite(y) && isFinite(z))) continue;
-    let s0 = 0.01, s1 = 0.01, s2 = 0.01, w = 1, qx = 0, qy = 0, qz = 0;
-    if (splat) { s0 = Math.exp(gs[0](i)); s1 = Math.exp(gs[1](i)); s2 = Math.exp(gs[2](i)); w = gq[0](i); qx = gq[1](i); qy = gq[2](i); qz = gq[3](i); const l = Math.hypot(w, qx, qy, qz) || 1; w /= l; qx /= l; qy /= l; qz /= l; if (!(isFinite(s0 + s1 + s2))) continue; }
-    const r00 = 1 - 2*(qy*qy + qz*qz), r01 = 2*(qx*qy - w*qz), r02 = 2*(qx*qz + w*qy), r10 = 2*(qx*qy + w*qz), r11 = 1 - 2*(qx*qx + qz*qz), r12 = 2*(qy*qz - w*qx), r20 = 2*(qx*qz - w*qy), r21 = 2*(qy*qz + w*qx), r22 = 1 - 2*(qx*qx + qy*qy);
-    const a0 = s0*s0, a1 = s1*s1, a2 = s2*s2;
-    const c00 = r00*r00*a0 + r01*r01*a1 + r02*r02*a2, c01 = r00*r10*a0 + r01*r11*a1 + r02*r12*a2, c02 = r00*r20*a0 + r01*r21*a1 + r02*r22*a2;
-    const c11 = r10*r10*a0 + r11*r11*a1 + r12*r12*a2, c12 = r10*r20*a0 + r11*r21*a1 + r12*r22*a2, c22 = r20*r20*a0 + r21*r21*a1 + r22*r22*a2;
-    let R, G, B, A = 1;
-    if (gd[0]) { R = 0.5 + C0*gd[0](i); G = 0.5 + C0*gd[1](i); B = 0.5 + C0*gd[2](i); } else if (gc[0]) { R = gc[0](i)/255; G = gc[1](i)/255; B = gc[2](i)/255; } else { R = G = B = 0.8; }
-    if (go) A = 1 / (1 + Math.exp(-go(i)));
-    const cl = v => Math.max(0, Math.min(255, Math.round(v * 255)));
-    const base = ((keep >> 10) * TEXW + (keep & 1023) * 3) * 4;
-    tf[base] = x; tf[base+1] = y; tf[base+2] = z; tf[base+3] = c00; tf[base+4] = c01; tf[base+5] = c02; tf[base+6] = c11; tf[base+7] = c12; tf[base+8] = c22;
-    tex[base+9] = (cl(R) | (cl(G) << 8) | (cl(B) << 16) | (cl(A) << 24)) >>> 0;
-    if (shR) {
-      const h = gr.map(g => q7(g(i)));
-      tex[base+10] = (h[0] | (h[1] << 7) | (h[2] << 14) | (h[3] << 21) | ((h[4] & 15) << 28)) >>> 0;
-      tex[base+11] = ((h[4] >> 4) | (h[5] << 3) | (h[6] << 10) | (h[7] << 17) | (h[8] << 24)) >>> 0;
-    }
-    if (hb) for (let k = 0; k < 36; k++) if (hi[k]) hb[base * 4 + k] = Math.round(Math.max(-1, Math.min(1, (hi[k](i) || 0) / hiR)) * 127);
-    pos[keep*3] = x; pos[keep*3+1] = y; pos[keep*3+2] = z; keep++;
-  }
-  // robust framing: median centre, 90th percentile distance
-  const sub = Math.max(1, Math.floor(keep / 20000)), xs = [], ys = [], zs = [];
-  for (let i = 0; i < keep; i += sub) { xs.push(pos[i*3]); ys.push(pos[i*3+1]); zs.push(pos[i*3+2]); }
-  const med = a => { a.sort((p, q) => p - q); return a[a.length >> 1] || 0; };
-  const c = [med(xs), med(ys), med(zs)]; const ds = []; for (let i = 0; i < keep; i += sub) ds.push(Math.hypot(pos[i*3]-c[0], pos[i*3+1]-c[1], pos[i*3+2]-c[2]));
-  ds.sort((p, q) => p - q); const radius = Math.max(1e-6, (ds[Math.floor(ds.length * 0.9)] || 1) * 1.4);
-  return { n: keep, tex, rows, pos: pos.slice(0, keep * 3), center: c, radius, hasSH: !!gd[0], splat, shR, hiR, hi: hb && new Uint32Array(hb.buffer) };
-}
-
-/* ---------------- sorter (worker): back-to-front counting sort on view depth ---------------- */
-const SORT_SRC = `let pos=null,n=0;
-onmessage=e=>{const d=e.data;if(d.pos){pos=new Float32Array(d.pos);n=pos.length/3;return}
- const m=d.m;const dep=new Float32Array(n);let mn=Infinity,mx=-Infinity;
- for(let i=0;i<n;i++){const z=m[0]*pos[i*3]+m[1]*pos[i*3+1]+m[2]*pos[i*3+2]+m[3];dep[i]=z;if(z<mn)mn=z;if(z>mx)mx=z}
- const K=65536,cnt=new Uint32Array(K+1),sc=(K-1)/((mx-mn)||1);
- for(let i=0;i<n;i++){const k=((dep[i]-mn)*sc)|0;cnt[k+1]++}
- for(let k=0;k<K;k++)cnt[k+1]+=cnt[k];
- const out=new Uint32Array(n);for(let i=0;i<n;i++){const k=((dep[i]-mn)*sc)|0;out[cnt[k]++]=i}
- postMessage({idx:out},[out.buffer])}`;
-
 /* ---------------- WebGL2 splat renderer ---------------- */
 const VS = `#version 300 es
 precision highp float; precision highp int; precision highp usampler2D;
-uniform usampler2D u_tex; uniform usampler2D u_hi; uniform float u_hr; uniform mat4 u_mv; uniform mat4 u_proj; uniform vec2 u_vp; uniform vec2 u_focal; uniform float u_size; uniform float u_points; uniform float u_sh;
+uniform usampler2D u_tex; uniform usampler2D u_hi; uniform float u_hr; uniform mat4 u_mv; uniform mat4 u_proj; uniform vec2 u_vp; uniform vec2 u_focal; uniform float u_size; uniform float u_points; uniform float u_sh; uniform float u_near;
 in vec2 a_pos; in uint a_idx; out vec4 v_col; out vec2 v_p;
 vec4 s8(uint v){ return vec4(int(v<<24)>>24,int(v<<16)>>24,int(v<<8)>>24,int(v)>>24)/127.; }   // four signed bytes
 void main(){
@@ -116,6 +43,8 @@ void main(){
   vec2 ax1=min(sqrt(l1)*k,1024.)*dir, ax2=min(sqrt(l2)*k,1024.)*vec2(-dir.y,dir.x);
   if(u_points>0.5){ax1=vec2(2.5,0.);ax2=vec2(0.,2.5);}
   uint cc=t2.y; v_col=vec4(float(cc&255u),float((cc>>8)&255u),float((cc>>16)&255u),float((cc>>24)&255u))/255.;
+  if(u_near>0.) v_col.a*=smoothstep(.35*u_near,u_near,t);      // flying through a scan: what is about to hit the lens fades instead of filling the screen
+  if(v_col.a<.004){gl_Position=vec4(0.,0.,2.,1.);return;}
   if(u_sh>0.){   // colour that changes with the direction you look from (band 1 of the trained harmonics)
     uint a=t2.z, b=t2.w; vec3 d=normalize(cam.xyz*W);   // the direction from the eye, in the file's own axes
     mat3 h=mat3(float(a&127u),float((a>>7)&127u),float((a>>14)&127u), float((a>>21)&127u),float((a>>28)|((b&7u)<<4)),float((b>>3)&127u), float((b>>10)&127u),float((b>>17)&127u),float((b>>24)&127u));
@@ -148,45 +77,55 @@ class Splats {
     const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
     const p = this.prog = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    this.u = {}; for (const n of ["u_tex", "u_mv", "u_proj", "u_vp", "u_focal", "u_size", "u_points", "u_sh", "u_hi", "u_hr"]) this.u[n] = gl.getUniformLocation(p, n);
+    this.u = {}; for (const n of ["u_tex", "u_mv", "u_proj", "u_vp", "u_focal", "u_size", "u_points", "u_sh", "u_hi", "u_hr", "u_near"]) this.u[n] = gl.getUniformLocation(p, n);
     this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao);
     const qb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, qb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-3,-3, 3,-3, -3,3, 3,3]), gl.STATIC_DRAW);
     const la = gl.getAttribLocation(p, "a_pos"); gl.enableVertexAttribArray(la); gl.vertexAttribPointer(la, 2, gl.FLOAT, false, 0, 0);
     this.ib = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.ib);
     const li = gl.getAttribLocation(p, "a_idx"); gl.enableVertexAttribArray(li); gl.vertexAttribIPointer(li, 1, gl.UNSIGNED_INT, 0, 0); gl.vertexAttribDivisor(li, 1);
-    this.tex = gl.createTexture(); this.hiTex = gl.createTexture(); this.data = null; this.worker = null; this.sorting = false; this.lastZ = null; this.count = 0;
+    this.tex = gl.createTexture(); this.hiTex = gl.createTexture(); this.worker = null; this.sorting = false; this.lastZ = null; this.fresh = false;
+    this.total = 0; this.avail = 0; this.count = 0; this.hasSH = false; this.shR = 0; this.hiR = 0; this.near = null; this.dirty = true; this.picks = new Map();
   }
-  load(d) {
-    const gl = this.gl; this.data = d; this.count = d.n;
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.activeTexture(gl.TEXTURE0);
-    for (const [t, w, h, px] of [[this.hiTex, d.hi ? 1024 * 3 : 1, d.hi ? d.rows : 1, d.hi || new Uint32Array(4)], [this.tex, 1024 * 3, d.rows, d.tex]]) {
-      gl.bindTexture(gl.TEXTURE_2D, t);
+  // on: { progress(share or null, bytes), stats({center, radius, axis, final}), ready() at the first picture, done(), error(message) }
+  open(url, on) {
+    const gl = this.gl, w = this.worker = new Worker(new URL("./splat-worker.js?v=20261230", import.meta.url));
+    const make = (unit, t, W, H) => {
+      gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, w, h, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, px);
-    }
-    if (this.worker) this.worker.terminate();
-    this.worker = new Worker(URL.createObjectURL(new Blob([SORT_SRC], { type: "text/javascript" })));
-    const pc = d.pos.slice(); this.worker.postMessage({ pos: pc.buffer }, [pc.buffer]);
-    this.worker.onmessage = e => { this.sorting = false; const idx = e.data.idx; gl.bindBuffer(gl.ARRAY_BUFFER, this.ib); gl.bufferData(gl.ARRAY_BUFFER, idx, gl.DYNAMIC_DRAW); this.ready = true; this.dirty = true; };
-    this.ready = false; this.lastZ = null; this.dirty = true; this.sorting = false;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, W, H, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null);
+    };
+    const put = (unit, t, r, px) => { gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r.from, 1024 * 3, r.count, gl.RGBA_INTEGER, gl.UNSIGNED_INT, px); };
+    w.onerror = e => { e.preventDefault(); on.error("The viewer could not start."); };
+    w.onmessage = ({ data: d }) => {
+      if (d.head) { this.total = d.head.n; this.hasSH = d.head.hasSH; gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); make(gl.TEXTURE0, this.tex, 1024 * 3, d.head.rows); make(gl.TEXTURE1, this.hiTex, d.head.hi ? 1024 * 3 : 1, d.head.hi ? d.head.rows : 1); }
+      else if (d.rows) { put(gl.TEXTURE0, this.tex, d.rows, d.rows.tex); if (d.rows.hi) put(gl.TEXTURE1, this.hiTex, d.rows, d.rows.hi); this.shR = d.rows.shR; this.hiR = d.rows.hi ? d.rows.hiR : 0; this.avail = d.rows.avail; this.fresh = this.dirty = true; }
+      else if (d.idx) { this.sorting = false; gl.bindBuffer(gl.ARRAY_BUFFER, this.ib); gl.bufferData(gl.ARRAY_BUFFER, d.idx, gl.DYNAMIC_DRAW); const first = !this.count; this.count = d.idx.length; this.near = d.near; this.dirty = true; if (first) on.ready(); }
+      else if (d.stats) on.stats(d.stats);
+      else if (d.picked) { const f = this.picks.get(d.picked); this.picks.delete(d.picked); if (f) f(d.depth); }
+      else if (d.error) on.error(d.error);
+      else { on.progress(d.progress, d.got); if (d.done) on.done(); }
+    };
+    w.postMessage({ url: new URL(url, location.href).href });
   }
-  draw(mv, proj, W, H, focal, size, points, bg) {
-    const gl = this.gl; if (!this.data) return;
-    const z = [mv[2], mv[6], mv[10], mv[14]];
-    if (!this.sorting && (!this.lastZ || Math.abs(z[0]-this.lastZ[0]) + Math.abs(z[1]-this.lastZ[1]) + Math.abs(z[2]-this.lastZ[2]) > 2e-3 * Math.hypot(...mv.slice(0,3)) || Math.abs(z[3]-this.lastZ[3]) > 0.01)) {
-      this.sorting = true; this.lastZ = z; this.worker.postMessage({ m: new Float32Array(z) });
+  // distance to what is seen at one spot of the picture (slopes from its middle), or null
+  pick(mv, x, y) { return new Promise(res => { const id = Math.random() + 1; this.picks.set(id, res); this.worker.postMessage({ pick: mv, x, y, id }); }); }
+  close() { if (this.worker) this.worker.terminate(); this.worker = null; for (const f of this.picks.values()) f(null); const x = this.gl.getExtension("WEBGL_lose_context"); if (x) x.loseContext(); }
+  draw(mv, proj, W, H, focal, size, points, bg, near = 0) {
+    const gl = this.gl, z = [mv[2], mv[6], mv[10], mv[14]], L = this.lastZ;
+    if (this.worker && this.avail && !this.sorting && (this.fresh || !L || Math.abs(z[0] - L[0]) + Math.abs(z[1] - L[1]) + Math.abs(z[2] - L[2]) > 2e-3 * Math.hypot(mv[0], mv[1], mv[2]) || Math.abs(z[3] - L[3]) > 0.01)) {
+      this.sorting = true; this.fresh = false; this.lastZ = z; this.worker.postMessage({ sort: mv });
     }
     gl.viewport(0, 0, W, H); gl.clearColor(bg[0] * this.clear, bg[1] * this.clear, bg[2] * this.clear, this.clear); gl.clear(gl.COLOR_BUFFER_BIT);
-    if (!this.ready) return;
+    if (!this.count) return;
     gl.useProgram(this.prog); gl.bindVertexArray(this.vao);
     gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.DEPTH_TEST);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.hiTex); gl.uniform1i(this.u.u_hi, 1); gl.uniform1f(this.u.u_hr, this.data.hiR || 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.hiTex); gl.uniform1i(this.u.u_hi, 1); gl.uniform1f(this.u.u_hr, this.hiR);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.uniform1i(this.u.u_tex, 0);
     gl.uniformMatrix4fv(this.u.u_mv, false, mv); gl.uniformMatrix4fv(this.u.u_proj, false, proj);
-    gl.uniform2f(this.u.u_vp, W, H); gl.uniform2f(this.u.u_focal, focal, focal); gl.uniform1f(this.u.u_size, size); gl.uniform1f(this.u.u_points, points ? 1 : 0); gl.uniform1f(this.u.u_sh, this.data.shR || 0);
+    gl.uniform2f(this.u.u_vp, W, H); gl.uniform2f(this.u.u_focal, focal, focal); gl.uniform1f(this.u.u_size, size); gl.uniform1f(this.u.u_points, points ? 1 : 0); gl.uniform1f(this.u.u_sh, this.shR); gl.uniform1f(this.u.u_near, near);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
   }
 }
 
-export { M4, parsePly, Splats };
+export { M4, Splats };
