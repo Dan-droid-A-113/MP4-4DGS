@@ -1,7 +1,7 @@
 // Everything heavy about a scan happens here, off the page: the download, the PLY decoding, the depth sort and "what is in front of the camera".
 // A scan is shown while it loads: every batch of splats is sent to the page as soon as it is decoded. Trainers write splats in no spatial
 // order, so the first tenth of the file is already the whole scene, only thinner.
-// in:  {url} | {sort: mv} | {pick: mv, x, y, id}      out: {head} {stats} {rows} {idx} {progress} {done} {picked} {error}
+// in:  {url} | {sort: mv, round} | {near: mv} | {pick: mv, x, y, id}      out: {head} {stats} {rows} {idx} {near} {progress} {done} {picked} {error}
 const TSIZE = { char: 1, int8: 1, uchar: 1, uint8: 1, short: 2, int16: 2, ushort: 2, uint16: 2, int: 4, int32: 4, uint: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8 };
 const READ = { char: "getInt8", int8: "getInt8", uchar: "getUint8", uint8: "getUint8", short: "getInt16", int16: "getInt16", ushort: "getUint16", uint16: "getUint16", int: "getInt32", int32: "getInt32", uint: "getUint32", uint32: "getUint32", float: "getFloat32", float32: "getFloat32", double: "getFloat64", float64: "getFloat64" };
 const TEXW = 1024 * 3, C0 = 0.28209479177387814, FIRST = 6000, BATCH = 16384;
@@ -133,18 +133,23 @@ function longAxis(mid, radius, st) {
 
 /* ---------------- depth: back-to-front counting sort, and the distance to what the camera looks at ---------------- */
 const K = 65536, cnt = new Uint32Array(K + 1); let dep = new Float32Array(0), key = new Uint16Array(0);
-function sort(m) {
+// round: by distance from the eye instead of depth. That order does not change when the camera only turns, so looking round never waits for a sort.
+function sort(m, round) {
   if (!keep) return;
   if (dep.length < keep) { dep = new Float32Array(n); key = new Uint16Array(n); }
   const a = m[2], b = m[6], c = m[10], d = m[14]; let mn = Infinity, mx = -Infinity;
-  for (let i = 0, p = 0; i < keep; i++, p += 3) { const z = a * pos[p] + b * pos[p + 1] + c * pos[p + 2] + d; dep[i] = z; if (z < mn) mn = z; if (z > mx) mx = z; }
+  if (round) {
+    const s2 = a * a + b * b + c * c, s = Math.sqrt(s2), at = k => -(m[k * 4] * m[12] + m[k * 4 + 1] * m[13] + m[k * 4 + 2] * m[14]) / s2, X = at(0), Y = at(1), Z = at(2);
+    for (let i = 0, p = 0; i < keep; i++, p += 3) { const x = pos[p] - X, y = pos[p + 1] - Y, w = pos[p + 2] - Z, z = -s * Math.sqrt(x * x + y * y + w * w); dep[i] = z; if (z < mn) mn = z; if (z > mx) mx = z; }
+  } else for (let i = 0, p = 0; i < keep; i++, p += 3) { const z = a * pos[p] + b * pos[p + 1] + c * pos[p + 2] + d; dep[i] = z; if (z < mn) mn = z; if (z > mx) mx = z; }
   if (mx > 0.05) mx = 0.05; if (mn >= mx) mn = mx - 1;       // everything behind the camera shares the last key: all the precision goes to what is seen
   cnt.fill(0); const sc = (K - 1) / (mx - mn);
   for (let i = 0; i < keep; i++) { const z = dep[i], k = z >= mx ? K - 1 : ((z - mn) * sc) | 0; key[i] = k; cnt[k + 1]++; }
   for (let k = 0; k < K; k++) cnt[k + 1] += cnt[k];
   const idx = new Uint32Array(keep); for (let i = 0; i < keep; i++) idx[cnt[key[i]]++] = i;
-  postMessage({ idx, near: depthAt(m, 0, 0, 0.18, Math.max(1, Math.floor(keep / 60000))) }, [idx.buffer]);
+  postMessage({ idx }, [idx.buffer]); if (!round) near(m);
 }
+const near = m => postMessage({ near: keep ? depthAt(m, 0, 0, 0.18, Math.max(1, Math.floor(keep / 60000))) : null });
 // distance to the nearest solid surface inside a cone round one direction (x, y: slopes from the middle of the picture), or null
 function depthAt(m, x, y, r, st) {
   const v = [];
@@ -158,6 +163,7 @@ function depthAt(m, x, y, r, st) {
 onmessage = e => {
   const d = e.data;
   if (d.url) load(d.url).catch(x => postMessage({ error: x.message || String(x) }));
-  else if (d.sort) sort(d.sort);
+  else if (d.sort) sort(d.sort, d.round);
+  else if (d.near) near(d.near);
   else if (d.pick) postMessage({ picked: d.id, depth: keep ? depthAt(d.pick, d.x, d.y, 0.02, 1) ?? depthAt(d.pick, d.x, d.y, 0.06, 1) : null });
 };

@@ -111,7 +111,7 @@ Added the same day: the viewer stands such an old scan straight when its cut-out
 version agree within about 3 degrees; the lean removed is 17. Of 15 local models only the one of a standing person qualifies. The file itself is not changed.
 
 ## D-020: Drone mode, and scans that appear while they load (2026-12-26)
-The viewer has two cameras: Orbit turns the scan, Drone flies through it (`web/js/drone.js`). Both describe the same view, so switching changes
+The viewer has two cameras: Orbit turns the scan, Drone flies through it (`web/js/drone.js`). Both describe the same view, so switching moves
 nothing on screen. W A S D or the arrows fly along the view, E and Q go up and down, Shift is three times faster, dragging looks, double-click
 flies to that spot; on a touch screen a stick, two buttons and double-tap do the same, and a gamepad works. The speed follows the distance to what
 is ahead, so a mug and a room need no setting. Room scans open in Drone. Flight stops 12 scan sizes from the middle. With "reduce motion" on, the
@@ -123,3 +123,14 @@ estimated from that first part and corrected at the end if it was off. On the ow
 opening a room 418 -> 87 ms, first picture 498 -> 174 ms; at 4 MB/s a 40 MB scan shows after about 1 s instead of 11. The finished picture is the same
 as before (mean difference under 0.2 of 255). While the camera moves, a slow graphics chip draws at 75 or 55 % resolution, and in full when it stops.
 Not tested: a real phone, a real gamepad.
+
+Looking around, redone the same day after the owner found it bad. Compared with SuperSplat's source (playcanvas/supersplat-viewer) and measured at
+1522 x 690, 125 % scaling, on the laptop's Intel chip:
+- Direction: a mouse drag turns the camera towards the cursor (0.106 degrees a pixel, as there); a finger still pulls the scene along, 2.5 times
+  faster than before. "Mouse look" (L) locks the cursor, so looking needs no button and never ends at the edge of the screen.
+- Draw order: by distance from the eye, not depth, in Drone. It does not change while the camera turns, so nothing is re-sorted. Blurry
+  background areas look slightly different from Orbit (mean 7 of 255 in the room scan).
+- Speed: filling pixels is the cost (about 80 ms for a full picture of the room, 5 ms for everything else). The resolution while moving is
+  chosen from the time the last full picture took, not by trial during the drag, and a picture is only started when the previous one is done.
+  Longest gap between frames 201 -> 21 ms, pictures a second over the whole test 32 -> 57.
+- Speed is kept relative to the camera, so a turn in flight changes course at once.

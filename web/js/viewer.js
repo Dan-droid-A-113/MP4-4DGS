@@ -1,8 +1,8 @@
 // Interactive splat view: turn / pan / zoom round a scan with mouse and touch, or fly through it (drone.js). Two views can share one camera
 // state (compare mode): pass the same `state` object to both and every move redraws both.
-import { M4, Splats } from "./splat.js?v=20261230";
-import { asciiOverlay } from "./ascii.js?v=20261230";
-import { turn } from "./drone.js?v=20261230";
+import { M4, Splats } from "./splat.js?v=20261231";
+import { asciiOverlay } from "./ascii.js?v=20261231";
+import { turn } from "./drone.js?v=20261231";
 
 const FOV = 50 * Math.PI / 180;
 export const BGS = [["Black", [0, 0, 0]], ["Gray", [0.16, 0.16, 0.17]], ["White", [1, 1, 1]]];
@@ -15,7 +15,7 @@ export function newState(dist = 2.6, view = null, old = false) {
   let home = { yaw: 0.6, pitch: 0.2, roll: 0, dist };
   const d = view && view.eye && view.at ? view.eye.map((v, i) => (v - view.at[i]) * (i ? -1 : 1)) : null, len = d ? Math.hypot(...d) : 0;
   if (len > 1e-6 && isFinite(len)) home = { yaw: Math.atan2(d[0], d[2]), pitch: Math.asin(Math.max(-0.99, Math.min(0.99, d[1] / len))), roll: 0, dist }; else view = null;
-  return { ...home, home, view, mode: "orbit", eye: [0, 0, 0], panX: 0, panY: 0, spin: false, spinA: 0, points: false, ascii: false, size: 1, bg: 0, v: 1, old, axis: null };
+  return { ...home, home, view, mode: "orbit", eye: [0, 0, 0], panX: 0, panY: 0, wide: 0, spin: false, spinA: 0, points: false, ascii: false, size: 1, bg: 0, v: 1, old, axis: null };
 }
 // the smallest turn that takes direction v to the file's y axis
 const levelling = ([x, y, z]) => { const k = 1 / (1 + y); return new Float32Array([1 - x * x * k, x, -x * z * k, 0, -x, y, -z, 0, -x * z * k, z, 1 - z * z * k, 0, 0, 0, 0, 1]); };
@@ -52,23 +52,42 @@ export function openViewer(canvas, url, { onProgress = () => {}, onDone = () => 
     return M4.mul(M4.trans(S.panX, S.panY, -S.dist), M4.mul(turn(S), m));
   };
 
-  // While the camera moves, a graphics chip that cannot keep up draws fewer pixels; the picture is redrawn in full as soon as it stands still.
-  const SHARP = [1, 0.75, 0.55]; let q = 0, slow = 16, drew = false, moved = 0, soft = false;
+  // How sharp the picture is while the camera moves. Filling pixels is what a scan costs, so a slow graphics chip gets fewer of them, chosen from
+  // what the last full picture took: the right size from the first moment of a drag, not found by stuttering. Standing still is always in full.
+  // A new picture waits until the chip has finished the last one (the last two when it is quick); otherwise they pile up and the view trails the mouse.
+  const SHARP = [1, 0.85, 0.7, 0.6, 0.5, 0.42], AIM = 13, gl = R.gl, clock = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+  let q = 0, over2 = 0, changed = 0, moved = -1e9, soft = false, took = 99; const queue = [];
+  const learn = (ms, share) => {
+    if (!loaded || !share) return; const now = performance.now(); took = ms;
+    if (share === 1 && (q || ms > 20)) { q = ms <= 20 ? 0 : SHARP.findIndex((s, i) => ms * s * s <= AIM || i === SHARP.length - 1); changed = now; over2 = 0; return; }
+    if (ms > 25) { if (++over2 > 2 && now - changed > 150 && q < SHARP.length - 1) { q++; changed = now; over2 = 0; } }
+    else { over2 = 0; if (q && now - changed > 700 && ms * (SHARP[q - 1] / SHARP[q]) ** 2 < 11) { q--; changed = now; } }
+  };
   const frame = t => {
-    if (!alive) return; requestAnimationFrame(frame); const gap = t - last, dt = Math.min(0.05, gap / 1000 || 0); last = t; if (!mid) return;
+    if (!alive) return; requestAnimationFrame(frame); if (!mid) return;
+    while (queue.length) {
+      const f = queue[0], age = performance.now() - f.at, state = gl.clientWaitSync(f.sync, 0, 0); if (state === gl.TIMEOUT_EXPIRED && age < 600) break;
+      if (f.query && age < 600 && !gl.getQueryParameter(f.query, gl.QUERY_RESULT_AVAILABLE)) break;
+      if (state !== gl.TIMEOUT_EXPIRED && queue.length === 1 || f.query) learn(f.query ? gl.getQueryParameter(f.query, gl.QUERY_RESULT) / 1e6 : age, f.share);
+      gl.deleteSync(f.sync); if (f.query) gl.deleteQuery(f.query); queue.shift();
+    }
+    if (queue.length > (took < 12 ? 1 : 0)) return;
+    const dt = Math.min(0.05, (t - last) / 1000 || 0); last = t;
     if (S.spin && !state) { S.spinA += 0.006; bump(); }
     const go = seen !== S.v; if (go) moved = t;
-    if (go && drew && loaded && gap < 250) { slow += (gap - slow) * 0.12; if (slow > 30 && q < SHARP.length - 1) { q++; slow = 18; } }
-    const rest = t - moved > 160, sharp = go || !rest ? SHARP[q] : 1;
-    const dpr = Math.min(devicePixelRatio || 1, 2) * sharp, w = Math.max(2, Math.round(canvas.clientWidth * dpr)), h = Math.max(2, Math.round(canvas.clientHeight * dpr));
-    const easing = ease(dt); let need = go || easing || (soft && rest); drew = go;
+    const rest = t - moved > 300, sharp = rest ? 1 : SHARP[q], dpr = Math.min(devicePixelRatio || 1, 2) * sharp;
+    const w = Math.max(2, Math.round(canvas.clientWidth * dpr)), h = Math.max(2, Math.round(canvas.clientHeight * dpr)), easing = ease(dt);
+    let need = go || easing || (soft && rest);
     if (canvas.width !== w || canvas.height !== h) { if (!need && !rest) return; canvas.width = w; canvas.height = h; need = true; }
     if (!need && !R.dirty) return; seen = S.v; R.dirty = false; soft = sharp < 1;
-    focal = 0.5 / Math.tan(FOV / 2);                          // in picture heights
+    // on an upright phone the drone sees more of the room: 50 degrees from top to bottom would be a keyhole from left to right
+    const fov = FOV + (h > w ? 0.38 * (S.wide || 0) : 0), fly = S.mode === "drone"; focal = 0.5 / Math.tan(fov / 2);      // in picture heights
     // half-loaded scans are thin: their splats are drawn bigger to close the gaps, and shrink to their real size as the rest arrives
     const thin = R.total && R.avail < R.total ? Math.min(2, Math.cbrt(R.total / Math.max(1, R.count || R.avail))) : 1;
-    R.draw(mv(), M4.persp(FOV, w / h, 0.02, 200), w, h, focal * h, S.size * thin, S.points, BGS[S.bg][1], S.mode === "drone" ? 0.14 : 0);
-    if (R.near !== undefined) S.near = R.near;
+    const query = clock ? gl.createQuery() : null; if (query) gl.beginQuery(clock.TIME_ELAPSED_EXT, query);
+    R.draw(mv(), M4.persp(fov, w / h, 0.02, 200), w, h, focal * h, S.size * thin, S.points, BGS[S.bg][1], fly ? 0.14 : 0, fly);
+    S.near = R.near; if (query) gl.endQuery(clock.TIME_ELAPSED_EXT);
+    queue.push({ at: performance.now(), share: R.count ? sharp : 0, query, sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) }); gl.flush();
     ov.hidden = !S.ascii; canvas.style.opacity = S.ascii ? "0" : "";
     if (S.ascii) ascii(BGS[S.bg][1]);
   };
@@ -82,7 +101,8 @@ export function openViewer(canvas, url, { onProgress = () => {}, onDone = () => 
   const on = (t, f, o) => canvas.addEventListener(t, f, o);
   on("contextmenu", e => e.preventDefault());
   on("pointerdown", e => {
-    canvas.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, b: e.button, sh: e.shiftKey, alt: e.altKey }); lastMid = null; over = Math.cos(S.pitch) < 0 ? -1 : 1;
+    if (document.pointerLockElement === canvas) { document.exitPointerLock(); return; }
+    canvas.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, b: e.button, sh: e.shiftKey, alt: e.altKey, touch: e.pointerType === "touch" }); lastMid = null; over = Math.cos(S.pitch) < 0 ? -1 : 1;
     tap = ptrs.size === 1 && !e.button ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
   });
   const up = e => {
@@ -93,11 +113,12 @@ export function openViewer(canvas, url, { onProgress = () => {}, onDone = () => 
   };
   on("pointerup", up); on("pointercancel", up);
   on("pointermove", e => {
+    if (document.pointerLockElement === canvas) { const c = v => Math.max(-250, Math.min(250, v)); if (S.look) S.look(c(e.movementX), c(e.movementY)); return; }     // Windows sometimes reports a wild jump
     const p = ptrs.get(e.pointerId); if (!p) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
-    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6) tap = null; if (tap && flying()) return;
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6) tap = null;
     if (ptrs.size === 1) {
       if (p.b === 2 || p.b === 1 || (p.sh && !flying())) slide(dx, dy);
-      else if (flying()) { S.takeOver(); if (S.want) { const k = FOV / canvas.clientHeight * 1.25; S.want.yaw += dx * k; S.want.pitch = Math.max(-1.5, Math.min(1.5, S.want.pitch - dy * k)); } }   // the scene follows the finger
+      else if (flying()) { if (S.look) S.look(dx, dy, p.touch); }
       else if (p.alt) S.roll -= dx * 0.006;
       else {                                                  // the drag follows the finger on screen, also when the scan is tilted or seen from over the top
         const c = Math.cos(S.roll), s = Math.sin(S.roll); S.yaw -= (dx * c - dy * s) * 0.006 * over; S.pitch += (dx * s + dy * c) * 0.006;
@@ -118,7 +139,7 @@ export function openViewer(canvas, url, { onProgress = () => {}, onDone = () => 
 
   const view = {
     get splats() { return R.total; }, get hasSH() { return R.hasSH; }, state: S, asciiCanvas: ov, refresh: bump,
-    destroy() { alive = false; ov.remove(); R.close(); },
+    destroy() { alive = false; if (document.pointerLockElement === canvas) document.exitPointerLock(); ov.remove(); R.close(); },
   };
   return new Promise((res, rej) => {
     let shown = false;

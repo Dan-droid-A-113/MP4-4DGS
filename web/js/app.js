@@ -1,12 +1,12 @@
-import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261230";
-import { openViewer, newState, BGS } from "./viewer.js?v=20261230";
-import { createPilot } from "./drone.js?v=20261230";
-import { renderHome, PIPELINE } from "./home.js?v=20261230";
-import { startFluid } from "./fluid.js?v=20261230";
-import { shrinkVideo } from "./shrink.js?v=20261230";
-import { openCapture, canCapture } from "./capture.js?v=20261230";
-import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261230";
-import { adminUrl, fetchDashboard, dashboardHtml, reportCsv } from "./admin.js?v=20261230";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261231";
+import { openViewer, newState, BGS } from "./viewer.js?v=20261231";
+import { createPilot } from "./drone.js?v=20261231";
+import { renderHome, PIPELINE } from "./home.js?v=20261231";
+import { startFluid } from "./fluid.js?v=20261231";
+import { shrinkVideo } from "./shrink.js?v=20261231";
+import { openCapture, canCapture } from "./capture.js?v=20261231";
+import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261231";
+import { adminUrl, fetchDashboard, dashboardHtml, reportCsv } from "./admin.js?v=20261231";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -633,7 +633,7 @@ async function scan(id) {
     <div id="lift"><button class="b" id="liftUp">Up</button><button class="b" id="liftDown">Down</button></div>
   </div>
   <div id="vmode" role="group" aria-label="Camera">
-    <button class="b" id="mOrbit" aria-pressed="true" title="Turn the scan in front of you">Orbit</button><button class="b" id="mDrone" aria-pressed="false" title="Fly through the scan (or just press W, A, S or D)">Drone</button><button class="b" id="mRate" hidden title="How fast the drone flies (+ and -)">Speed 1×</button>
+    <button class="b" id="mOrbit" aria-pressed="true" title="Turn the scan in front of you">Orbit</button><button class="b" id="mDrone" aria-pressed="false" title="Fly through the scan (or just press W, A, S or D)">Drone</button><button class="b" id="mLook" aria-pressed="false" hidden title="Look round by just moving the mouse, no button held (L). Click or Esc gives the cursor back">Mouse look</button><button class="b" id="mRate" hidden title="How fast the drone flies (+ and -)">Speed 1×</button>
   </div>
   <div id="vhelp"></div>
   <div id="vinfo"></div>
@@ -644,16 +644,18 @@ async function scan(id) {
   let alive = true; const loop = () => { if (!alive || !document.body.classList.contains("viewer-open")) return; if (state.spin) { state.spinA += 0.006; state.v++; } requestAnimationFrame(loop); }; requestAnimationFrame(loop);
   const touch = matchMedia("(pointer: coarse)").matches;
   const HELP = { orbit: touch ? "Drag to turn · two fingers to move, zoom and tilt" : "Drag to turn · scroll to zoom · right-drag to move · Alt-drag to tilt",
-    drone: touch ? "Stick to fly · drag to look · double-tap to go there" : "WASD to fly · E up · Q down · drag to look · Shift faster · double-click to go there" };
+    drone: touch ? "Stick to fly · drag to look · double-tap to go there" : "WASD to fly · E up · Q down · drag to look · L for mouse look · Shift faster · double-click to go" };
   let flew = false;
   const pilot = createPilot(state, { stick: $("#stick"), knob: $("#stick i"), up: $("#liftUp"), down: $("#liftDown") }, {
-    onMode(mode) { const fly = mode === "drone"; $("#mOrbit").setAttribute("aria-pressed", String(!fly)); $("#mDrone").setAttribute("aria-pressed", String(fly)); $("#mRate").hidden = !fly; $("#fly").hidden = !fly; $("#vhelp").textContent = HELP[mode]; document.body.classList.toggle("flying", fly);
+    onMode(mode) { const fly = mode === "drone"; $("#mOrbit").setAttribute("aria-pressed", String(!fly)); $("#mDrone").setAttribute("aria-pressed", String(fly)); $("#mRate").hidden = !fly; $("#mLook").hidden = !fly || touch; $("#fly").hidden = !fly; $("#vhelp").textContent = HELP[mode]; document.body.classList.toggle("flying", fly);
       if (fly && state.spin) { state.spin = false; press(); }      // nobody flies through a turning scan
       if (fly && touch && !flew) { flew = true; toast(HELP.drone, 5000); } },
+    canvas: () => $("#p0 canvas:not(.ascii-ov)"),
+    onLock(on) { $("#mLook").setAttribute("aria-pressed", String(on)); $("#vhelp").textContent = on ? "Move the mouse to look · WASD to fly · click or Esc to get the cursor back" : HELP[state.mode]; },
     onRate(r) { $("#mRate").textContent = `Speed ${r}×`; },
   });
   $("#vhelp").textContent = HELP.orbit;
-  $("#mOrbit").onclick = e => { pilot.leave(); e.currentTarget.blur(); }; $("#mDrone").onclick = e => { pilot.enter(); e.currentTarget.blur(); }; $("#mRate").onclick = () => pilot.nextRate();
+  $("#mOrbit").onclick = e => { pilot.leave(); e.currentTarget.blur(); }; $("#mDrone").onclick = e => { pilot.enter(); e.currentTarget.blur(); }; $("#mLook").onclick = e => { e.currentTarget.blur(); pilot.freeLook(); }; $("#mRate").onclick = () => pilot.nextRate();
   if (room) pilot.enter();                                 // a room is something to be in, not to turn
   stopLoop = () => { alive = false; pilot.destroy(); document.body.classList.remove("flying"); };
   const comparing = () => !$("#p1").hidden;

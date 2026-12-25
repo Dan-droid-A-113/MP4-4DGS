@@ -1,10 +1,11 @@
 // Drone mode: the camera flies through the scan instead of the scan turning in front of it.
 // One pilot per viewer page; it only moves the shared camera state, the views (viewer.js) redraw from it.
 //   keys    W A S D / arrows fly, E up, Q down, Shift three times faster, + and - set the speed, Esc back to orbit
-//   mouse   drag to look, wheel forward and back, right-drag to slide, double-click to fly to that spot
-//   touch   left stick flies, drag looks, Up / Down buttons, two fingers slide and pinch forward, double-tap flies there
+//   mouse   drag to look (the camera turns towards the cursor), L or Mouse look: look without holding a button, wheel forward and back,
+//           right-drag to slide, double-click to fly to that spot
+//   touch   left stick flies, drag looks (the scene follows the finger), Up / Down buttons, two fingers slide and pinch forward, double-tap flies there
 //   gamepad left stick flies, right stick looks, triggers up and down
-import { M4 } from "./splat.js?v=20261230";
+import { M4 } from "./splat.js?v=20261231";
 
 const CODES = { KeyW: [2, 1], ArrowUp: [2, 1], KeyS: [2, -1], ArrowDown: [2, -1], KeyD: [0, 1], ArrowRight: [0, 1], KeyA: [0, -1], ArrowLeft: [0, -1], KeyE: [1, 1], KeyQ: [1, -1] };
 export const RATES = [0.35, 0.6, 1, 1.7, 3];
@@ -17,10 +18,10 @@ export const eyeOf = S => S.mode === "drone" ? [...S.eye] : toWorld(turn(S), -S.
 const lookAtMiddle = e => { const l = Math.hypot(...e) || 1; return { yaw: Math.atan2(e[0], e[2]), pitch: Math.asin(clamp(e[1] / l, -0.99, 0.99)) }; };
 const homeEye = h => [h.dist * Math.cos(h.pitch) * Math.sin(h.yaw), h.dist * Math.sin(h.pitch), h.dist * Math.cos(h.pitch) * Math.cos(h.yaw)];
 
-export function createPilot(S, ui, { onMode = () => {}, onRate = () => {} } = {}) {
+export function createPilot(S, ui, { onMode = () => {}, onRate = () => {}, onLock = () => {}, canvas = () => null } = {}) {
   const held = new Set(), stick = [0, 0], lift = [0, 0], still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let shift = false, vel = [0, 0, 0], near = 0.8, rate = 2, glide = null, last = 0, alive = true, raf = 0;
-  S.want = null; S.push = [0, 0, 0]; S.near = null;
+  S.want = null; S.wide = 0; S.push = [0, 0, 0]; S.near = null;
   const bump = () => { S.v++; };
   const settle = () => { vel = [0, 0, 0]; S.push = [0, 0, 0]; S.want = { yaw: S.yaw, pitch: S.pitch }; };
 
@@ -29,6 +30,20 @@ export function createPilot(S, ui, { onMode = () => {}, onRate = () => {} } = {}
   function glideTo(eye, yaw, pitch, ms, then) {
     settle(); glide = { t: 0, ms: still ? ms * 0.4 : ms, from: [...S.eye], eye, y0: S.yaw, dy: wrap(yaw - S.yaw), p0: S.pitch, dp: pitch - S.pitch, r0: S.roll, then };
   }
+  // Same feel as SuperSplat: a mouse turns the camera 0.106 degrees a pixel, a finger pulls the scene along at twice its own speed.
+  const LOOK = { mouse: 0.00185, touch: 0.0038 };
+  function look(dx, dy, touch) {
+    if (S.mode !== "drone" || (glide && glide.then)) return; drop(); const k = touch ? -LOOK.touch : LOOK.mouse;
+    S.want.yaw -= dx * k; S.want.pitch = clamp(S.want.pitch + dy * k, -1.5, 1.5); bump();
+  }
+  const locked = () => !!document.pointerLockElement && document.pointerLockElement === canvas();
+  const unlock = () => { if (locked()) document.exitPointerLock(); };
+  const freeLook = () => {
+    if (locked()) return unlock(); const c = canvas(); if (!c || !c.requestPointerLock) return; enter();
+    const p = c.requestPointerLock(); if (p && p.catch) p.catch(() => onLock(false));
+  };
+  const lockChange = () => onLock(locked());
+  document.addEventListener("pointerlockchange", lockChange);
   const drop = () => { if (glide && !glide.then) { glide = null; settle(); } };
 
   function enter() {
@@ -38,7 +53,7 @@ export function createPilot(S, ui, { onMode = () => {}, onRate = () => {} } = {}
     near = clamp(S.near ?? 0.8, 0.18, 1.5); settle(); onMode("drone"); bump();
   }
   function leave() {
-    if (S.mode !== "drone" || (glide && glide.then)) return; letGo();
+    if (S.mode !== "drone" || (glide && glide.then)) return; letGo(); unlock();
     const e = S.eye, l = Math.hypot(...e), far = Math.max(l, Math.min(S.home.dist, 0.6)), out = l > 1e-3 ? e.map(v => v * far / l) : homeEye({ ...S.home, dist: far }), d = lookAtMiddle(out);
     glideTo(out, d.yaw, d.pitch, 450, () => { S.mode = "orbit"; S.dist = far; S.panX = S.panY = S.roll = 0; });
     onMode("orbit");
@@ -54,7 +69,7 @@ export function createPilot(S, ui, { onMode = () => {}, onRate = () => {} } = {}
   function step(dt) {
     if (glide) {
       const g = glide; g.t = Math.min(1, g.t + dt * 1000 / g.ms); const k = g.t * g.t * g.t * (g.t * (g.t * 6 - 15) + 10);
-      S.eye = g.from.map((v, i) => v + (g.eye[i] - v) * k); S.yaw = g.y0 + g.dy * k; S.pitch = g.p0 + g.dp * k; S.roll = g.r0 * (1 - k);
+      S.eye = g.from.map((v, i) => v + (g.eye[i] - v) * k); S.yaw = g.y0 + g.dy * k; S.pitch = g.p0 + g.dp * k; S.roll = g.r0 * (1 - k); if (g.then) S.wide = Math.min(S.wide, 1 - k);
       if (g.t === 1) { glide = null; if (g.then) g.then(); settle(); } bump(); return;
     }
     const m = [stick[0], lift[0] - lift[1], stick[1]]; for (const c of held) m[CODES[c][0]] += CODES[c][1];
@@ -66,12 +81,15 @@ export function createPilot(S, ui, { onMode = () => {}, onRate = () => {} } = {}
     const l = Math.hypot(...m); if (l > 1) for (let i = 0; i < 3; i++) m[i] /= l;
     // the closer the scan, the slower the drone: a mug and a street both fly well without touching the speed
     near += (clamp(S.near ?? 1.2, 0.18, 1.5) - near) * (1 - Math.exp(-dt * 4));
-    const R = turn(S), sp = 1.25 * RATES[rate] * near * (shift ? 3 : 1), t = toWorld(R, m[0] * sp, 0, -m[2] * sp); t[1] += m[1] * sp;
-    const e = 1 - Math.exp(-dt * (l ? 9 : 10)), q = 1 - Math.exp(-dt * 14), w = 1 - Math.exp(-dt * 26); let moved = 0;
+    const R = turn(S), sp = 1.25 * RATES[rate] * near * (shift ? 3 : 1);
+    const e = 1 - Math.exp(-dt * (l ? 9 : 10)), q = 1 - Math.exp(-dt * 14), w = 1 - Math.exp(-dt * 51); let moved = 0;
+    for (let i = 0; i < 3; i++) vel[i] += (m[i] * sp - vel[i]) * e;       // speed right, up and ahead: it turns with the camera, so a curve is flown, not drifted
+    const go = toWorld(R, vel[0], 0, -vel[2]); go[1] += vel[1];
     const push = toWorld(R, S.push[0] * q * near, S.push[1] * q * near, S.push[2] * q * near); for (let i = 0; i < 3; i++) S.push[i] *= 1 - q;
-    for (let i = 0; i < 3; i++) { vel[i] += (t[i] - vel[i]) * e; const d = vel[i] * dt + push[i]; S.eye[i] += d; moved += Math.abs(d); }
+    for (let i = 0; i < 3; i++) { const d = go[i] * dt + push[i]; S.eye[i] += d; moved += Math.abs(d); }
     const far = Math.hypot(...S.eye); if (far > FAR) S.eye = S.eye.map(v => v * FAR / far);
     const dy = S.want.yaw - S.yaw, dp = S.want.pitch - S.pitch; S.yaw += dy * w; S.pitch += dp * w; S.roll *= 1 - q; if (Math.abs(S.roll) < 1e-4) S.roll = 0;
+    if (S.wide < 1) { S.wide = S.wide > 0.995 ? 1 : S.wide + (1 - S.wide) * (1 - Math.exp(-dt * 7)); if (innerHeight > innerWidth) bump(); }
     if (moved > 2e-5 || Math.abs(dy) + Math.abs(dp) > 1e-4 || S.roll) bump(); else if (!l) vel = [0, 0, 0];
   }
   const loop = t => { if (!alive) return; raf = requestAnimationFrame(loop); const dt = Math.min(0.05, (t - last) / 1000 || 0); last = t; if (S.mode === "drone" && dt > 0) step(dt); };
@@ -83,6 +101,7 @@ export function createPilot(S, ui, { onMode = () => {}, onRate = () => {} } = {}
     if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]") || (e.target.matches && e.target.matches("input, select, textarea"))) return;
     if (e.code in CODES) { e.preventDefault(); shift = e.shiftKey; if (glide && glide.then) return; if (S.mode !== "drone") enter(); drop(); held.add(e.code); }
     else if (e.key === "Shift") shift = true;
+    else if (S.mode === "drone" && e.code === "KeyL" && !e.repeat) freeLook();
     else if (S.mode === "drone" && e.key === "Escape") leave();
     else if (S.mode === "drone" && (e.key === "+" || e.key === "=")) setRate(rate + 1);
     else if (S.mode === "drone" && (e.key === "-" || e.key === "_")) setRate(rate - 1);
@@ -105,7 +124,7 @@ export function createPilot(S, ui, { onMode = () => {}, onRate = () => {} } = {}
   if (ui.up) hold(ui.up, () => { lift[0] = 1; }, () => { lift[0] = 0; });
   if (ui.down) hold(ui.down, () => { lift[1] = 1; }, () => { lift[1] = 0; });
 
-  Object.assign(S, { flyTo, takeOver: drop });
-  return { enter, leave, reset, toggle: () => S.mode === "drone" ? leave() : enter(), nextRate: () => setRate((rate + 1) % RATES.length), rate: () => RATES[rate],
-    destroy() { alive = false; cancelAnimationFrame(raf); removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("blur", letGo); document.removeEventListener("visibilitychange", letGo); } };
+  Object.assign(S, { flyTo, look, takeOver: drop });
+  return { enter, leave, reset, freeLook, toggle: () => S.mode === "drone" ? leave() : enter(), nextRate: () => setRate((rate + 1) % RATES.length), rate: () => RATES[rate],
+    destroy() { alive = false; unlock(); document.removeEventListener("pointerlockchange", lockChange); cancelAnimationFrame(raf); removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("blur", letGo); document.removeEventListener("visibilitychange", letGo); } };
 }

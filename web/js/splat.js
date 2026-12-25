@@ -61,8 +61,9 @@ void main(){
     }
     v_col.rgb=clamp(v_col.rgb,0.,1.);
   }
-  v_p=a_pos;
-  vec2 ndc=clip.xy/clip.w; vec2 off=(a_pos.x*ax1+a_pos.y*ax2)*2./u_vp;
+  float trim=u_points>.5?1.:min(1.,sqrt(2.*log(max(v_col.a,.0041)/.004))/3.);      // a faint splat ends sooner: do not fill pixels that would be thrown away
+  v_p=a_pos*trim;
+  vec2 ndc=clip.xy/clip.w; vec2 off=(v_p.x*ax1+v_p.y*ax2)*2./u_vp;
   gl_Position=vec4(ndc+off,clip.z/clip.w,1.);
 }`;
 const FS = `#version 300 es
@@ -83,12 +84,12 @@ class Splats {
     const la = gl.getAttribLocation(p, "a_pos"); gl.enableVertexAttribArray(la); gl.vertexAttribPointer(la, 2, gl.FLOAT, false, 0, 0);
     this.ib = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.ib);
     const li = gl.getAttribLocation(p, "a_idx"); gl.enableVertexAttribArray(li); gl.vertexAttribIPointer(li, 1, gl.UNSIGNED_INT, 0, 0); gl.vertexAttribDivisor(li, 1);
-    this.tex = gl.createTexture(); this.hiTex = gl.createTexture(); this.worker = null; this.sorting = false; this.lastZ = null; this.fresh = false;
+    this.tex = gl.createTexture(); this.hiTex = gl.createTexture(); this.worker = null; this.sorting = false; this.lastZ = null; this.lastRound = false; this.lastNear = 0; this.fresh = false;
     this.total = 0; this.avail = 0; this.count = 0; this.hasSH = false; this.shR = 0; this.hiR = 0; this.near = null; this.dirty = true; this.picks = new Map();
   }
   // on: { progress(share or null, bytes), stats({center, radius, axis, final}), ready() at the first picture, done(), error(message) }
   open(url, on) {
-    const gl = this.gl, w = this.worker = new Worker(new URL("./splat-worker.js?v=20261230", import.meta.url));
+    const gl = this.gl, w = this.worker = new Worker(new URL("./splat-worker.js?v=20261231", import.meta.url));
     const make = (unit, t, W, H) => {
       gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -100,7 +101,8 @@ class Splats {
     w.onmessage = ({ data: d }) => {
       if (d.head) { this.total = d.head.n; this.hasSH = d.head.hasSH; gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); make(gl.TEXTURE0, this.tex, 1024 * 3, d.head.rows); make(gl.TEXTURE1, this.hiTex, d.head.hi ? 1024 * 3 : 1, d.head.hi ? d.head.rows : 1); }
       else if (d.rows) { put(gl.TEXTURE0, this.tex, d.rows, d.rows.tex); if (d.rows.hi) put(gl.TEXTURE1, this.hiTex, d.rows, d.rows.hi); this.shR = d.rows.shR; this.hiR = d.rows.hi ? d.rows.hiR : 0; this.avail = d.rows.avail; this.fresh = this.dirty = true; }
-      else if (d.idx) { this.sorting = false; gl.bindBuffer(gl.ARRAY_BUFFER, this.ib); gl.bufferData(gl.ARRAY_BUFFER, d.idx, gl.DYNAMIC_DRAW); const first = !this.count; this.count = d.idx.length; this.near = d.near; this.dirty = true; if (first) on.ready(); }
+      else if (d.idx) { this.sorting = false; gl.bindBuffer(gl.ARRAY_BUFFER, this.ib); gl.bufferData(gl.ARRAY_BUFFER, d.idx, gl.DYNAMIC_DRAW); const first = !this.count; this.count = d.idx.length; this.dirty = true; if (first) on.ready(); }
+      else if ("near" in d) this.near = d.near;
       else if (d.stats) on.stats(d.stats);
       else if (d.picked) { const f = this.picks.get(d.picked); this.picks.delete(d.picked); if (f) f(d.depth); }
       else if (d.error) on.error(d.error);
@@ -111,11 +113,14 @@ class Splats {
   // distance to what is seen at one spot of the picture (slopes from its middle), or null
   pick(mv, x, y) { return new Promise(res => { const id = Math.random() + 1; this.picks.set(id, res); this.worker.postMessage({ pick: mv, x, y, id }); }); }
   close() { if (this.worker) this.worker.terminate(); this.worker = null; for (const f of this.picks.values()) f(null); const x = this.gl.getExtension("WEBGL_lose_context"); if (x) x.loseContext(); }
-  draw(mv, proj, W, H, focal, size, points, bg, near = 0) {
-    const gl = this.gl, z = [mv[2], mv[6], mv[10], mv[14]], L = this.lastZ;
-    if (this.worker && this.avail && !this.sorting && (this.fresh || !L || Math.abs(z[0] - L[0]) + Math.abs(z[1] - L[1]) + Math.abs(z[2] - L[2]) > 2e-3 * Math.hypot(mv[0], mv[1], mv[2]) || Math.abs(z[3] - L[3]) > 0.01)) {
-      this.sorting = true; this.fresh = false; this.lastZ = z; this.worker.postMessage({ sort: mv });
-    }
+  // round: a camera that turns on the spot (drone). Its draw order depends on where it is, not on where it looks.
+  draw(mv, proj, W, H, focal, size, points, bg, near = 0, round = false) {
+    const gl = this.gl, L = this.lastZ, s2 = mv[2] * mv[2] + mv[6] * mv[6] + mv[10] * mv[10], s = Math.sqrt(s2);
+    let stale = this.fresh || !L || round !== this.lastRound, z;
+    if (round) { z = [0, 1, 2].map(k => -(mv[k * 4] * mv[12] + mv[k * 4 + 1] * mv[13] + mv[k * 4 + 2] * mv[14]) / s2); stale = stale || Math.hypot(z[0] - L[0], z[1] - L[1], z[2] - L[2]) * s > 0.004; }
+    else { z = [mv[2], mv[6], mv[10], mv[14]]; stale = stale || Math.abs(z[0] - L[0]) + Math.abs(z[1] - L[1]) + Math.abs(z[2] - L[2]) > 2e-3 * s || Math.abs(z[3] - L[3]) > 0.01; }
+    if (this.worker && this.avail && !this.sorting && stale) { this.sorting = true; this.fresh = false; this.lastZ = z; this.lastRound = round; this.worker.postMessage({ sort: mv, round }); }
+    if (round && this.worker && this.avail && performance.now() - this.lastNear > 120) { this.lastNear = performance.now(); this.worker.postMessage({ near: mv }); }
     gl.viewport(0, 0, W, H); gl.clearColor(bg[0] * this.clear, bg[1] * this.clear, bg[2] * this.clear, this.clear); gl.clear(gl.COLOR_BUFFER_BIT);
     if (!this.count) return;
     gl.useProgram(this.prog); gl.bindVertexArray(this.vao);
