@@ -67,7 +67,7 @@ app = modal.App("majja3d")
               max_containers=1, cpu=0.125, memory=256, scaledown_window=10, timeout=60)
 @modal.asgi_app(label="majja3d-admin")
 def admin_api():
-    """Modal usage and scan statistics for the site's Dashboard page. Answers only the owner's Google sign-in
+    """Modal usage, and each account's credits and storage, for the site's Dashboard page. Answers only the owner's Google sign-in
     (cloud/admin_stats.py); one small container at most, gone ten seconds after the last request."""
     sys.path.insert(0, "/root/cloud")
     import admin_stats
@@ -133,22 +133,28 @@ def run_scan(s: dict, args: list) -> dict:
     import supabase_worker as w
     sid, t0 = s["id"], time.time()
     tmp = Path(tempfile.mkdtemp())
+    facts = {"backend": "modal", "gpu": GPU}                 # goes into the metrics however the run ends; progress_reporter adds video_seconds
+    ended = "failed"
     try:
         if not w.video_ok(s): raise RuntimeError("the video path is not this scan's own upload")
+        if w.gone(sid): print("the scan was deleted before the run began", flush=True); return {"ok": False, "seconds": round(time.time() - t0)}
         w.patch(sid, status="running", error=None)
         ext =(s.get("video_path") or "x.mp4").rsplit(".", 1)[-1]
         vid = tmp / f"{w.kname(sid)}.{ext}"
         w.download("videos", s["video_path"], vid)
         out = tmp / "out"
-        rc = pipeline(vid, w.kname(sid), args, out, on_line=w.progress_reporter(sid, {"backend": "modal", "gpu": GPU}))
+        rc = pipeline(vid, w.kname(sid), args, out, on_line=w.progress_reporter(sid, facts))
+        ended = "done" if rc == 0 else "failed"
+        if w.gone(sid): print("the scan was deleted during the run: nothing is uploaded", flush=True); return {"ok": rc == 0, "seconds": round(time.time() - t0)}
         w.patch(sid, status="fetching")
-        w.publish(s, out, rc, extra={"backend": "modal", "gpu": GPU, "gpu_seconds": round(time.time() - t0)})
+        w.publish(s, out, rc, extra={**facts, "gpu_seconds": round(time.time() - t0)})
         return {"ok": rc == 0, "seconds": round(time.time() - t0)}
     except Exception as e:  # noqa
-        print("run_scan failed:", repr(e), flush=True)
-        w.patch(sid, status="failed", error=f"The run stopped: {str(e)[:300]}", metrics={"backend": "modal", "gpu_seconds": round(time.time() - t0)})
+        print("run_scan failed:", repr(e), flush=True); ended = "failed"
+        w.patch(sid, status="failed", error=f"The run stopped: {str(e)[:300]}", metrics={**facts, "gpu_seconds": round(time.time() - t0)})
         raise
     finally:
+        w.settle(sid, ended, time.time() - t0, facts.get("video_seconds"))      # only does something when the scan was deleted
         shutil.rmtree(tmp, ignore_errors=True)
 
 

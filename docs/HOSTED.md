@@ -93,7 +93,6 @@ The upload page asks what the video shows, and the answer sets `settings.subject
 |---|---|---|
 | Object | `subject: "auto"`, one instance | Finds the main thing, cuts it out, trains the cut-out (alpha) and an uncut version (RGB) |
 | Person | `subject: "person"` | Same, with the detector told to look for a person |
-| Several objects | `subject: "auto"`, `instances: "all"` | Same, keeping every instance the detector finds |
 | Room | `subject: "room"` | No detection and no matting. The worker drops the cut-out options and adds `--scene=room`; the pipeline writes a full matte for every frame and trains one model on the whole picture. Files: `alpha` (shown as **Room**) and `alpha_clean` (**Room clean**). No RGB version, because it would be the same model. |
 
 RGB versions and Room scans are trained with `--whole`, which keeps free space empty (`docs/DECISIONS.md` D-015).
@@ -103,19 +102,24 @@ splats, 24 MB), but on a clip of an object on a desk. A real room, filmed from i
 
 ### Filming on the page
 
-**Film it here** on the upload page (`web/js/capture.js`) opens the device's back camera and records with
-`MediaRecorder`. The phone's motion sensors (`deviceorientation`) give the direction the camera points, and a ring
-shows which directions have been filmed: one ring for a loop around an object or person, three (phone level, tilted
-up, tilted down) for a room. The prompt names the nearest gap ("Turn right", "Tilt up to the ceiling line", "Step to
-your left") and says "Slower" above 45 degrees a second. The recording stays on the device until **Use this video**.
+**Film the room** (or the object, or the person: the button follows the first choice on the page) opens the device's back camera
+(`web/js/capture.js`) and records with `MediaRecorder`. The phone's motion sensors say where the camera points and whether
+the person is walking; a tiny copy of the picture is checked a few times a second. From that it says, on screen and aloud:
 
-- The sensors say where the camera points, not where the phone is. Walking along the walls is asked for in words;
-  a full ring filmed from one spot still makes a poor scan.
+- "Turn left", "Turn right" (and how far), "Turn around" when the gap is behind, "Tilt up", "Tilt down".
+- For a room, stripes lie over the parts of the live picture that have not been filmed, and clear as they are.
+- For an object, a second loop from higher up ("Move up"), or lower when the first was already steep.
+- "Slower" above 45 degrees a second, "Walk while you turn", "Too dark", "Too plain" (a blank wall gives the camera path nothing to hold on to).
+- At the end, what is missing in words. The recording stays on the device until **Use this video**.
+
+What to know:
+
+- The sensors give directions, not places. It cannot see that a corner behind the sofa was never visited.
 - iOS asks for motion access on the first tap of the record button. Without sensors (a laptop, access refused) the
-  prompts follow a timed script and no ring is drawn.
-- The bit rate is set so the longest recording (60 s, or 100 s for a room) stays under the 50 MB upload limit.
-- Not tried on a phone yet. In desktop Chromium, with a drawn picture in place of the camera and made-up sensor
-  events, the prompts, the ring, the review and the hand-over to the upload were checked.
+  prompts follow a timed script and nothing is claimed about what has been filmed.
+- The bit rate is set so the longest recording (60 s for a person, 90 s for objects, 100 s for a room) stays under the 50 MB upload limit.
+- Not tried on a phone yet. It was driven in desktop Chrome with a drawn picture and made-up sensor events. The lens is
+  assumed to see 65 degrees along the long side, so stripes can sit slightly off on some phones.
 
 Some browsers record without writing the video's length into the file (the page's own shrink step does the same).
 The pipeline's first stage then rewrites the header with `ffmpeg -c copy` before counting frames; without that it
@@ -136,13 +140,23 @@ To see what Modal has cost this month: `modal billing summary`, and `modal billi
 
 ## The owner's dashboard
 
-Signed in as the owner, the site has a **Dashboard** page (`#/admin`): Modal credit used this month, cost per day, every
-account's scans, the queue and storage. Nobody else sees the link or can load the numbers.
+Signed in as the owner, the site has a **Dashboard** page (`#/admin`): each person's Gmail with the credit and storage they
+use, Modal credit used this month, cost per day, and a report of every run (video length, settings, credits) with a CSV
+download. It shows nothing about what a scan contains. Nobody else sees the link or can load the numbers.
+
+- **Database step, once:** paste the block between `OWNER'S DASHBOARD: START` and `END` in `supabase/schema.sql` into
+  Supabase -> SQL Editor and run it. It adds `profiles` (which Gmail belongs to which user id, taken from the signed sign-in
+  token by `public.hello()`) and `usage_log` (one line per GPU run, kept when the scan is deleted). Only the service role can
+  read either. `storage_used()` adds up the files really stored per account. Before it is run the dashboard works from `scans`: it names only the owner, and leaves out deleted scans and
+  earlier attempts. Someone's Gmail appears the next time they open the site.
+- **Credits are an estimate:** a run's GPU time x the price of a GPU hour. That price is Modal's list price for the L4
+  (`MAJJA_GPU_USD_PER_S`) times what this month's bill shows CPU and memory add to it. Container start-up is not in a run's time. A run that
+  died without reporting counts as one hour.
 
 - `cloud/admin_stats.py` is served by `modal_app.admin_api`, a small web app at
   `https://<workspace>--majja3d-admin.modal.run`. It answers only a request carrying the Firebase ID token of a Google
   sign-in whose verified e-mail equals `MAJJA_ADMIN_EMAIL`; anyone else gets 401/403 and no data. It reads Modal's
-  billing API and the `scans` table; scan titles are left out and user ids are cut to six characters.
+  billing API and the tables above; scan titles, typed text and full user ids never leave it.
 - The owner's address is kept out of the repository. Set it once (needed before a deploy, or the deploy fails):
   `modal secret create majja3d-admin MAJJA_ADMIN_EMAIL=you@example.com`
 - The site finds the service through `ADMIN_LOCK` in `web/js/config.js`: its address, encrypted with a key made from

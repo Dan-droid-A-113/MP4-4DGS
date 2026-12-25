@@ -3,7 +3,7 @@
 //   demo:     one sample scan, uploads are simulated so the whole flow can be tried
 // Sign-in is Firebase Auth (Google) whenever FIREBASE_CONFIG is filled in; Supabase then trusts the Firebase
 // ID token (Third-party Auth). Without Firebase, Supabase's own Google sign-in is used; without either, demo.
-import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261227";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, FIREBASE_CONFIG } from "./config.js?v=20261228";
 const FIREBASE_SDK = "https://www.gstatic.com/firebasejs/13.5.0";
 // An exact version, not "@2": this code runs with the signed-in user's token, so a new release must not load by itself.
 const SUPABASE_SDK = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm";
@@ -70,6 +70,10 @@ async function supabaseBackend(fb) {
   let session = fb ? null : (await sb.auth.getSession()).data.session;
   const uidNow = () => fb ? fb.uid() : session.user.id;
   const tokenNow = async () => fb ? await fb.token() : session.access_token;
+  // tells the database which Gmail this account belongs to (public.hello reads it from the sign-in token), for the owner's credit report
+  let greeted = null;
+  const hello = () => { const id = fb ? fb.uid() : session && session.user.id; if (id && id !== greeted) { greeted = id; sb.rpc("hello").then(() => {}, () => {}); } };
+  hello();
   const urlCache = new Map();
   async function signed(bucket, path) {
     if (!path) return "";
@@ -84,7 +88,7 @@ async function supabaseBackend(fb) {
     demo: false, canUpload: true,
     user: () => fb ? fb.user() : userOf(session),
     idToken: () => fb ? fb.token() : Promise.resolve(null),      // proves who is asking to the owner's dashboard service
-    onAuth(cb) { if (fb) fb.onAuth(cb); else sb.auth.onAuthStateChange((_e, s) => { session = s; cb(userOf(s)); }); },
+    onAuth(cb) { if (fb) fb.onAuth(u => { hello(); cb(u); }); else sb.auth.onAuthStateChange((_e, s) => { session = s; hello(); cb(userOf(s)); }); },
     async signIn() {
       if (fb) return fb.signIn();
       const { error } = await sb.auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin + location.pathname } });

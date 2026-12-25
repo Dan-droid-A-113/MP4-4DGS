@@ -79,3 +79,14 @@ Every scan opened from the same fixed angle, often one nobody filmed, where any 
 view (`metrics.view`): the position of the camera that sees the most 3D points, and the point the cameras look at (or, when they look
 outwards as in a room, half way to what that camera sees). RGB and Room files are circled around that point at the distance they were
 filmed from; cut-outs keep their own centre and size and only take the direction. Scans without the field open as before.
+
+## D-017 (2026-12-25): the dashboard names people and logs every run
+The dashboard showed six-character ids and a list of scans. The owner asked for Gmails, credits and storage instead, and for a report
+of video length, settings and credits. Gmails come from the verified sign-in token through a database function, not from the browser,
+which could send any address. Runs are logged by a database trigger, because a scan's row only remembers its last attempt and
+disappears when its owner deletes it, so credits would have shrunk over time. The Profile page tells people what the owner can see.
+
+## D-018 (2026-12-25): open tabs update themselves, and the subject is chosen before filming
+Room mode was live but a tab opened before the release kept running the old code, so it looked missing. Every page now asks which version
+is current and reloads when it is newer, never while a video is chosen, uploading, being filmed or a scan is open. The upload page also
+asks what is being scanned first: the camera button used to come before that question, so it always opened in Object mode.

@@ -1,11 +1,11 @@
-import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261227";
-import { openViewer, newState, BGS } from "./viewer.js?v=20261227";
-import { renderHome, PIPELINE } from "./home.js?v=20261227";
-import { startFluid } from "./fluid.js?v=20261227";
-import { shrinkVideo } from "./shrink.js?v=20261227";
-import { openCapture, canCapture } from "./capture.js?v=20261227";
-import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261227";
-import { adminUrl, fetchDashboard, dashboardHtml } from "./admin.js?v=20261227";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261228";
+import { openViewer, newState, BGS } from "./viewer.js?v=20261228";
+import { renderHome, PIPELINE } from "./home.js?v=20261228";
+import { startFluid } from "./fluid.js?v=20261228";
+import { shrinkVideo } from "./shrink.js?v=20261228";
+import { openCapture, canCapture } from "./capture.js?v=20261228";
+import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261228";
+import { adminUrl, fetchDashboard, dashboardHtml, reportCsv } from "./admin.js?v=20261228";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -91,6 +91,26 @@ const sigOf = s => { const pr = progressOf(s), h = holdOf(s); return [s.status, 
 
 function leaveViewer() { stopLoop(); for (const v of viewers) v && v.destroy(); viewers = []; document.body.classList.remove("viewer-open"); }
 
+/* ---------------- a newer version of the site ----------------
+   A tab left open, or one a phone brings back, keeps running the code it started with. Ask the server which version is current
+   and reload when it is newer, but never while something would be lost: a chosen video, an upload, an open camera or a scan on screen. */
+const BUILD = new URL(import.meta.url).searchParams.get("v");
+let filmed = null;      // a recording whose upload page was left while it was being filmed (a swipe back, say): the page is opened again for it
+let holding = false, busy = 0, askedAt = 0;      // holding: the upload page has a video in hand. busy: uploads and deletes still going, whatever page is open
+async function freshen() {
+  if (!BUILD || Date.now() - askedAt < 60000) return;
+  askedAt = Date.now();
+  try {
+    const r = await fetch(location.pathname, { cache: "reload" }), now = r.ok && (await r.text()).match(/js\/app\.js\?v=(\w+)/)?.[1];      // "reload" also refreshes the browser's own copy
+    if (!now || now === BUILD) return;
+    if (holding || busy || filmed || document.querySelector("dialog[open]") || document.body.classList.contains("viewer-open")) { askedAt = 0; return; }
+    if (sessionStorage.getItem("majja3d-tried") === now) return;      // reloaded for this one already: do not go round in circles
+    sessionStorage.setItem("majja3d-tried", now); location.reload();
+  } catch {}      // offline, or no session storage: carry on with what is here
+}
+let hidAt = 0;      // choosing a file or filming with the phone's own camera hides this page too: on the upload page only a long absence counts
+addEventListener("visibilitychange", () => { if (document.hidden) hidAt = Date.now(); else if (!location.hash.startsWith("#/upload") || Date.now() - hidAt > 15 * 60000) freshen(); });
+
 /* ---------------- router ---------------- */
 let routed = 0, gen = 0;      // gen counts page renders: anything that finishes after the page changed checks it and stops
 async function route() {
@@ -102,7 +122,7 @@ async function route() {
   if (routed++) view.focus({ preventScroll: true });
 }
 async function render(g) {
-  clearInterval(poll); leaveViewer(); stopHome(); stopHome = () => {}; window.scrollTo(0, 0);
+  holding = false; clearInterval(poll); leaveViewer(); stopHome(); stopHome = () => {}; window.scrollTo(0, 0);
   const u = api.user(); paintUser(u);
   const [, page, id] = (location.hash || (u ? "#/scans" : "#/home")).split("/");
   bgFluid(!!u && page !== "home" && page !== "scan");
@@ -111,7 +131,7 @@ async function render(g) {
   const old = view.firstElementChild; if (old) old.setAttribute("data-old", "");
   const wait = setTimeout(() => { if (g === gen && (!view.firstElementChild || view.querySelector(":scope > [data-old]"))) view.innerHTML = LOADING; }, 250);
   try {
-    if (page === "upload") return await upload();
+    if (page === "upload") return await upload(id);
     if (page === "profile") return await profile();
     if (page === "admin") return await admin();
     if (page === "scan" && id) return await scan(decodeURIComponent(id));
@@ -122,7 +142,7 @@ async function render(g) {
     $("#again").onclick = route;
   } finally { clearTimeout(wait); }
 }
-addEventListener("hashchange", route);
+addEventListener("hashchange", () => { route(); freshen(); });
 
 /* ---------------- fluid behind the app pages: the pointer stirs faint ink under the glass ---------------- */
 let bgf = null, bgRaf = 0, bgPtr = null;
@@ -173,7 +193,7 @@ async function scans() {
       ${rest.length ? `<h2 class="group">On file</h2><div class="files" id="g2"></div>` : ""}`
       : panel("No subjects on file", api.canUpload === false
         ? `<div class="empty"><p>Nothing here yet. Uploads open once scan storage is connected; until then you can look through every setting on the New scan page.</p><a class="btn" href="#/upload">See the settings</a></div>`
-        : `<div class="empty"><p>Film one slow loop, 10 to 60 seconds, around an object or a person, or walk through a room. Then upload it here.</p><a class="btn primary" href="#/upload">Start a scan</a></div>`)}
+        : `<div class="empty"><p>Walk slowly around an object or a person, or through a room, filming for 10 to 90 seconds. Then upload it here.</p><a class="btn primary" href="#/upload">Start a scan</a></div>`)}
   </div>`;
   const els = new Map(), sigs = new Map();
   for (const [gid, list] of [["#g1", inprog], ["#g2", rest]]) {
@@ -233,22 +253,17 @@ const TIERS = [
 ];
 // what each choice does to the run (how), how to film it (tips), and the page's opening line (lead)
 const KINDS = [
-  { id: "object", name: "Object", note: "One thing on a table or the floor",
-    how: "One thing, cut out from its surroundings. You get the object on its own, plus an uncut version to compare it with.",
-    lead: "Film one slow loop around an object. Upload it here and the scan builds on a cloud GPU while you do something else.",
-    tips: [["One slow loop", "Walk all the way round. Fast moves blur the frames."], ["Fill the frame", "Keep the object centred and large in the picture."],
+  { id: "object", name: "Object", note: "Cut out on its own, background removed (alpha)", cam: "Film the object", eg: "Desk mouse",
+    how: "One thing on a table or the floor, cut out from its surroundings. You get the object on its own (alpha), plus an uncut RGB version to compare it with.",
+    lead: "Film two slow loops around an object, the second one from higher up. Upload it here and the scan builds on a cloud GPU while you do something else.",
+    tips: [["Two slow loops", "All the way round, then again from higher up, looking down. Fast moves blur the frames."], ["Fill the frame", "Keep the object centred and large in the picture."],
            ["Same surroundings", "The camera path is worked out from the background, so leave it as it is."], ["Even light", "No flash. Shiny or see-through things scan poorly."]] },
-  { id: "person", name: "Person", note: "Hair, hands and clothes included",
+  { id: "person", name: "Person", note: "Hair, hands and clothes included", cam: "Film the person", eg: "Standing portrait",
     how: "A person standing still, cut out from the room. Hair, hands and clothes are kept. They have to hold still for the whole loop.",
     lead: "Film one slow loop around a person standing still. Upload it here and the scan builds on a cloud GPU while you do something else.",
     tips: [["One slow loop", "Walk all the way round at the same distance."], ["Head to feet", "Hold the phone upright so the whole person fits."],
            ["Holding still", "Arms slightly away from the body, eyes on one point."], ["Even light", "No flash, and no strong light behind them."]] },
-  { id: "pair", name: "Several objects", note: "A pair or a set, kept together",
-    how: "Things that belong together, such as a pair of shoes or three cups. Every one the detector finds is kept, so say what they are below.",
-    lead: "Film one slow loop around the group. Upload it here and the scan builds on a cloud GPU while you do something else.",
-    tips: [["One slow loop", "Walk all the way round the whole group."], ["Close together", "Leave small gaps so each one is seen from every side."],
-           ["Say what they are", "A word or two below, such as sandals, helps find all of them."], ["Even light", "No flash. Shiny or see-through things scan poorly."]] },
-  { id: "room", name: "Room", note: "The whole room, nothing cut out",
+  { id: "room", name: "Room", note: "The whole room, nothing cut out", cam: "Film the room", eg: "Living room",
     how: "A whole room with everything in it: walls, floor, furniture. Nothing is cut out, so the cut-out options under Advanced settings are ignored. You get the room, and a cleaned copy.",
     lead: "Film a room from many places in it: along the walls, phone level, then tilted up, then down. The camera on this page shows which parts are still missing.",
     tips: [["Walk the room", "Move along the walls, filming the far side. Turning on one spot gives no depth."], ["Three passes", "Phone level, then tilted up to the ceiling line, then down to the floor."],
@@ -308,7 +323,7 @@ addEventListener("scroll", () => tip.classList.remove("on"), true);
 addEventListener("hashchange", () => tip.classList.remove("on"));
 document.addEventListener("click", e => { const t = e.target.closest(".info[data-tk]"); if (t) { e.preventDefault(); showTip(t); } else tip.classList.remove("on"); });   // tap on phones
 
-async function upload() {
+async function upload(want) {
   setNav("upload");
   const g = gen; await loadSchema(); if (g !== gen) return;
   resetValues();
@@ -321,28 +336,9 @@ async function upload() {
     <div class="grid">
       <div class="stack">
         <section class="panel">
-          <div class="p-hd"><h2>01 · Video</h2><span class="p-tag" id="vidTag"><i class="led"></i>Waiting</span></div>
-          <label class="bay" id="drop">
-            <input type="file" id="file" accept="video/*" class="vh">
-            <span class="ret" aria-hidden="true"></span>
-            <div class="bay-body" id="dropBody">
-              ${UPLOAD}
-              <p class="bay-title"><span class="idle">Drop a video here</span><span class="drag">Release to load</span></p>
-              <p class="bay-note">mp4, mov or webm · 10 to 60 seconds works best · over ${LIMITS.maxUploadMB} MB is shrunk in your browser</p>
-              <span class="btn">Choose file</span>
-            </div>
-          </label>
-          <div class="bay-alt" id="camRow" hidden><button class="btn" id="cam" type="button">Film it here</button><p class="help">Opens this device's camera with a guide that shows which way to turn and what is still missing.</p></div>
-          <ol class="tips" aria-label="Filming notes" id="tips"></ol>
-        </section>
-
-        <section class="panel">
-          <div class="p-hd"><h2>02 · Subject</h2></div>
+          <div class="p-hd"><h2 id="kindLbl">01 · What are you scanning?</h2></div>
           <div class="pad">
-            <label class="fl" for="title">Name</label>
-            <input type="text" id="title" maxlength="60" placeholder="Desk mouse" autocomplete="off">
-            <p class="fl" id="kindLbl">What is in the video?</p>
-            <div class="choices four" role="radiogroup" aria-labelledby="kindLbl" id="kinds"></div>
+            <div class="choices three" role="radiogroup" aria-labelledby="kindLbl" id="kinds"></div>
             <p class="help" id="kindHelp"></p>
             <div id="whatWrap">
               <label class="fl" for="what">Describe it <span class="opt">optional</span></label>
@@ -350,6 +346,24 @@ async function upload() {
               <p class="help">Helps the detector find the right thing. Leave empty to pick the most prominent object.</p>
             </div>
           </div>
+        </section>
+
+        <section class="panel">
+          <div class="p-hd"><h2>02 · Video</h2><span class="p-tag" id="vidTag"><i class="led"></i>Waiting</span></div>
+          <label class="bay" id="drop">
+            <input type="file" id="file" accept="video/*" class="vh">
+            <span class="ret" aria-hidden="true"></span>
+            <div class="bay-body" id="dropBody">
+              ${UPLOAD}
+              <p class="bay-title"><span class="idle">Drop a video here</span><span class="drag">Release to load</span></p>
+              <p class="bay-note">mp4, mov or webm · 10 to 90 seconds works best · over ${LIMITS.maxUploadMB} MB is shrunk in your browser</p>
+              <span class="btn">Choose file</span>
+            </div>
+          </label>
+          <div class="bay-alt" id="camRow" hidden><button class="btn" id="cam" type="button"></button><p class="help">Opens this device's camera with a guide that tells you which way to go and what is still missing. Best on a phone.</p></div>
+          <ol class="tips" aria-label="Filming notes" id="tips"></ol>
+          <div class="pad name-row"><label class="fl" for="title">Name this scan</label>
+            <input type="text" id="title" maxlength="60" placeholder="Desk mouse" autocomplete="off"></div>
         </section>
 
         <section class="panel">
@@ -378,7 +392,7 @@ async function upload() {
       </aside>
     </div>
   </div>`;
-  let file = null, dur = 0, cmdOk = true, kind = "object";
+  let file = null, dur = 0, cmdOk = true, kind = KINDS.some(k => k.id === want) ? want : "object";      // #/upload/room opens with Room chosen
   const setVal = (k, v) => { P.values[k] = v; refresh(); };
   // segmented meter: drag it, click it, or use the arrow keys; the box beside it takes an exact number.
   // Wide ranges (frames, steps, splats) move on a log scale so the small values are not crammed into one block.
@@ -456,19 +470,19 @@ async function upload() {
     $("#kinds").replaceChildren(...choice(KINDS, kind, "kind", id => { kind = id; applyKind(); refresh(); }));
     const k = KINDS.find(x => x.id === kind);
     $("#whatWrap").hidden = kind === "person" || kind === "room";
-    $("#kindHelp").textContent = k.how; $("#upLead").textContent = k.lead;
+    $("#cam").textContent = k.cam; $("#title").placeholder = k.eg; $("#kindHelp").textContent = k.how; $("#upLead").textContent = k.lead;
     $("#tips").innerHTML = k.tips.map(([b, t]) => `<li><b>${esc(b)}</b><span>${esc(t)}</span></li>`).join("");
   }
   function applyKind() {
     const what = $("#what").value.trim();
     if (kind === "person") { P.values.target = "person"; P.values.instances = "best"; }
     else if (kind === "room") { P.values.target = "auto"; P.values.instances = "best"; }
-    else { P.values.target = what || "auto"; P.values.instances = kind === "pair" ? "all" : "best"; }
+    else { P.values.target = what || "auto"; P.values.instances = "best"; }
   }
   // the worker drops the cut-out options for a room and adds --scene=room (cloud/supabase_worker.py args_for); show the same command here
   const ROOM_DROP = ["--target", "--instances", "--hint-engine", "--min-detect", "--hint-quality", "--matte-scale", "--despill", "--crop", "--rgb-arm", "--keep-bad"];
   const flagsFor = v => { let f = buildFlags(v); if (kind === "room") f = f.filter(x => !ROOM_DROP.includes(x.split("=")[0])).concat("--scene=room"); else if (!f.includes("--rgb-arm")) f.push("--rgb-arm"); return f; };
-  $("#what").addEventListener("input", () => { applyKind(); light(); });
+  $("#what").addEventListener("input", () => { P.values.target = $("#what").value.trim() || "auto"; light(); });      // leaves Instances as set under Advanced
   function summary() {
     const v = P.values, q = v.quality || "balanced", fr = v.frames || ({ fast: 150, balanced: 400, high: 400 }[q]), st = v.steps || ({ fast: 7000, balanced: 15000, high: 30000 }[q]);
     const tier = TIERS.find(t => t.id === q);
@@ -490,7 +504,7 @@ async function upload() {
     $("#start").disabled = !ready;
     $("#sheetTag").className = "p-tag " + (ready ? "ok" : "");
     $("#sheetTag").innerHTML = `<i class="led"></i>${ready ? "Ready" : api.canUpload === false ? "Uploads off" : file ? "Check settings" : "Not ready"}`;
-    const n = fields().filter(isMod).filter(f => !["quality", "quick", "target", "instances"].includes(f.key)).length;
+    const n = fields().filter(isMod).filter(f => !["quality", "quick", "target"].includes(f.key)).length;
     $("#advTag").textContent = `25 options · ${n ? n + " changed" : "defaults"}`;
   }
   function light() {   // typing in a box: update markers without rebuilding the inputs
@@ -514,7 +528,7 @@ async function upload() {
     t && t.focus();
   }
   function refresh() { keepFocus(() => { buildSections(); paintChoices(); summary(); }); }
-  $("#resetAll").onclick = () => { resetValues(); kind = "object"; $("#what").value = ""; applyKind(); refresh(); toast("Settings reset."); };
+  $("#resetAll").onclick = () => { resetValues(); $("#what").value = ""; applyKind(); refresh(); toast("Settings reset."); };
   applyKind(); refresh();
 
   const drop = $("#drop");
@@ -522,7 +536,7 @@ async function upload() {
     if (!f) return;
     if (!f.type.startsWith("video/")) { drop.classList.add("err"); $("#vidTag").innerHTML = '<i class="led"></i>Not a video'; $("#vidTag").className = "p-tag bad"; toast("That file isn't a video. Choose an mp4, mov or webm."); return; }
     drop.classList.remove("err");
-    file = f; dur = 0; const u = URL.createObjectURL(f);
+    holding = true; file = f; dur = 0; const u = URL.createObjectURL(f);
     $("#dropBody").innerHTML = `<div class="rec"><video src="${u}" muted playsinline autoplay loop></video><span class="rec-l"><i class="led"></i>REC</span><span class="rec-r" id="recDur">--:--</span></div>
       <dl class="rows tight"><div><dt>File</dt><dd>${esc(f.name)}</dd></div><div><dt>Size</dt><dd>${mb(f.size)}</dd></div><div><dt>Length</dt><dd id="lenCheck">Reading…</dd></div></dl>
       <p class="bay-note">Click or drop to choose another video.</p>`;
@@ -545,13 +559,19 @@ async function upload() {
   $("#camRow").hidden = !canCapture();
   $("#cam").onclick = async () => {
     const f = await openCapture(kind, { maxMB: LIMITS.maxUploadMB - 4 });
-    if (f && g === gen) { pick(f); toast("Recording added. Check the name, then start the scan."); }
+    if (!f) return;
+    if (g === gen) return added(f);
+    filmed = { f, kind }; const to = "#/upload/" + kind;
+    if (location.hash === to) route(); else location.hash = to;
   };
+  const added = f => { pick(f); toast("Recording added. Check the name, then start the scan."); };
+  if (filmed) { const { f } = filmed; added(f); filmed = null; }
   ["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
   drop.addEventListener("drop", e => pick(e.dataTransfer.files[0]));
   $("#start").onclick = async () => {
     if (!file || !cmdOk) return;
+    busy++;
     const btn = $("#start"), lab = $("#progLabel"), bar = $("#progBar"); btn.disabled = true; $("#prog").hidden = false;
     const setP = p => { bar.innerHTML = blocks(p, 16); btn.textContent = `${lab.dataset.v} ${Math.round(p * 100)} %`; };
     const v = { ...P.values };
@@ -566,7 +586,8 @@ async function upload() {
       const id = await api.create({ title: $("#title").value.trim() || "Untitled scan", settings, file: f, onProgress: setP });
       toast("Scan started.");
       location.hash = "#/scan/" + encodeURIComponent(id);
-    } catch (err) { toast(err.message || String(err), 6000); btn.disabled = false; btn.textContent = "Start scan"; $("#prog").hidden = true; }
+    } catch (err) { toast(err.message || String(err), 6000); btn.disabled = false; btn.textContent = "Start scan"; const pr = $("#prog"); if (pr) pr.hidden = true; }
+    finally { busy--; }
   };
 }
 
@@ -753,13 +774,14 @@ async function profile() {
     ${panel("Subjects", rowsHtml([
       ["Ready", String(done)], ["In progress", String(all.length - done - failed)], ["Failed", String(failed)],
       ["Storage", `${mb(used)} of ${LIMITS.storageMB >= 1024 ? LIMITS.storageMB / 1024 + " GB" : LIMITS.storageMB + " MB"}`],
-    ]) + `<div class="pad">${blocks(Math.min(1, used / cap), 24)}<p class="help">Videos and the three versions of each scan count towards the space. Delete old scans to free it.</p></div>`)}
+    ]) + `<div class="pad">${blocks(Math.min(1, used / cap), 24)}<p class="help">Videos and the three versions of each scan count towards the space. Delete old scans to free it.</p><p class="help">The site's owner can see your Gmail, the length and settings of your scans, the GPU credit they used and the space they take.</p></div>`)}
     <div class="btns"><button class="btn" id="out">Sign out</button><span class="sp"></span>${all.length ? `<button class="btn danger" id="wipe">Delete all my scans</button>` : ""}</div>
   </div>`;
   $("#out").onclick = async () => { await api.signOut(); location.hash = "#/"; route(); };
   const w = $("#wipe"); if (w) w.onclick = async () => {
     if (!(await confirmBox("Delete all your scans?", `All ${all.length} scans and their videos are removed. This can't be undone.`, "Delete everything"))) return;
-    for (const s of all) await api.remove(s);
+    busy++;
+    try { for (const s of all) await api.remove(s); } finally { busy--; }
     toast("All scans deleted."); profile();
   };
 }
@@ -774,18 +796,29 @@ async function admin() {
   <div class="wrap">
     <div class="page-hd">
       <div><p class="eyebrow">Owner only</p><h1>Dashboard</h1></div>
-      <p class="lead">Modal usage and every account's scans. Only your Google account can open this page.</p>
+      <p class="lead">Who has used how much credit and storage, and how well the GPU backend does. Only your Google account can open this page.</p>
     </div>
     <div class="dash-bar"><span class="p-tag" id="dAt"><i class="led"></i>Reading</span><span class="sp"></span><button class="btn sm" id="dRefresh">Refresh</button></div>
+    <div class="stack" id="dTop"></div>
     <div class="grid"><div class="stack" id="dMain"><div class="boot" role="status"><p class="boot-t">Reading${CURSOR}</p></div></div><aside class="aside" id="dSide"></aside></div>
+    <div id="dWide"></div>
   </div>`;
   const load = async fresh => {
     const at = $("#dAt"), btn = $("#dRefresh"); btn.disabled = true; at.className = "p-tag run"; at.lastChild.textContent = "Reading";
     try {
-      const d = await fetchDashboard(url, api.idToken ? await api.idToken() : null, fresh);
+      const [d, schema] = await Promise.all([api.idToken ? api.idToken().then(t => fetchDashboard(url, t, fresh)) : fetchDashboard(url, null, fresh), loadSchema().catch(() => null)]);
       if (g !== gen) return;
-      const h = dashboardHtml(d, { esc, panel, rowsHtml, blocks, notice });
-      $("#dMain").innerHTML = h.main; $("#dSide").innerHTML = h.side;
+      const h = dashboardHtml(d, { esc, panel, rowsHtml, blocks, notice, schema });
+      $("#dTop").innerHTML = h.top; $("#dMain").innerHTML = h.main; $("#dSide").innerHTML = h.side; $("#dWide").innerHTML = h.wide;
+      const csv = $("#dCsv"), more = $("#dAll");
+      if (csv) csv.onclick = () => {
+        const a = el("a", { href: URL.createObjectURL(new Blob([reportCsv(d, schema)], { type: "text/csv;charset=utf-8" })), download: `majja3d-report-${String(d.at).slice(0, 10)}.csv` });
+        document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      };
+      if (more) {
+        const extra = [...view.querySelectorAll(".tbl.runs tbody tr[hidden]")];
+        more.onclick = () => { const open = more.getAttribute("aria-expanded") !== "true"; for (const r of extra) r.hidden = !open; more.setAttribute("aria-expanded", open); more.textContent = open ? more.dataset.less : more.dataset.more; };
+      }
       at.className = "p-tag ok"; at.lastChild.textContent = "As of " + new Date(d.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       const tip = $("#barsTip"), idle = tip && tip.textContent;
       for (const b of view.querySelectorAll(".bar[data-tip]")) {
@@ -795,7 +828,7 @@ async function admin() {
     } catch (e) {
       if (g !== gen) return;
       at.className = "p-tag bad"; at.lastChild.textContent = "Not loaded";
-      $("#dMain").innerHTML = panel("Dashboard", notice("Could not load", e.message || String(e), "bad")); $("#dSide").innerHTML = "";
+      $("#dMain").innerHTML = panel("Dashboard", notice("Could not load", e.message || String(e), "bad")); $("#dTop").innerHTML = $("#dSide").innerHTML = $("#dWide").innerHTML = "";
     } finally { if (g === gen) btn.disabled = false; }
   };
   $("#dRefresh").onclick = () => load(true);
@@ -807,5 +840,5 @@ async function admin() {
   try { api = await makeBackend(); }
   catch (e) { view.innerHTML = `<div class="wrap"><div class="empty"><h1>Could not start</h1><p>${esc(e.message || e)}</p><p>Reload the page. If this keeps happening, check the backend settings in config.js.</p><button class="btn" onclick="location.reload()">Reload</button></div></div>`; return; }
   api.onAuth(() => route());
-  route();
+  route(); freshen();
 })();

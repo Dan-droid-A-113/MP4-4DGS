@@ -1,4 +1,4 @@
-// The owner's dashboard: Modal usage this month and what every account's scans are doing.
+// The owner's dashboard: Modal usage this month, what each Google account has used, and a report on how well the GPU backend does.
 // The numbers come from a small Modal web app (cloud/admin_stats.py) that answers only the owner's Google sign-in.
 // Its address is stored encrypted in config.js (ADMIN_LOCK); the key is made from the owner's e-mail, so for every
 // other visitor the lock does not open and this page does not exist.
@@ -25,17 +25,63 @@ export async function fetchDashboard(url, token, fresh = false) {
   return r.json();
 }
 
-const usd = (v, d = 2) => v == null ? "–" : "$" + Number(v).toFixed(d);
+const usd = (v, d = 2) => v == null ? "–" : v > 0 && v < .005 && d === 2 ? "< $0.01" : "$" + Number(v).toFixed(d);
 const dayLabel = iso => new Date(iso + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const mins = m => m == null ? "–" : m < 90 ? Math.round(m) + " min" : (m / 60).toFixed(1) + " h";
-const WORD = { uploading: "Uploading", uploaded: "Waiting", queued: "Queued", running: "Running", fetching: "Saving", done: "Ready", failed: "Failed" };
-const TONE = { done: "ok", failed: "bad" };
+const mins = m => m == null ? "–" : m > 0 && m < .5 ? "< 1 min" : m < 90 ? Math.round(m) + " min" : (m / 60).toFixed(1) + " h";
+const megs = v => v == null ? "–" : v >= 1000 ? (v / 1000).toFixed(1) + " GB" : Number(v).toFixed(v < 10 && v > 0 ? 1 : 0) + " MB";
+const length = s => { if (s == null) return "–"; const t = Math.round(s); return t < 60 ? t + "s" : Math.floor(t / 60) + "m" + (t % 60 ? ` ${t % 60}s` : ""); };
 const RES = { CPU: "CPU", Memory: "Memory", "Network Egress": "Network" };
+const QUALITY = { quick: "Smoke test", fast: "Quick", balanced: "Standard", high: "High" };
+const SUBJECT = { object: "Object", person: "Person", pair: "Several objects", room: "Room" };
+const FIRST = 25;                                     // runs shown before "Show all"
 
-export function dashboardHtml(d, { esc, panel, rowsHtml, blocks, notice }) {
-  const m = d.modal || {}, s = d.scans || {}, st = s.storage || {};
+/* ---- settings of one run: only the options that differ from their default, named as on the upload page ---- */
+// quality and subject are shown on their own; a room ignores the cut-out options (cloud/supabase_worker.py args_for)
+const OWN = ["quality", "quick", "target"], ROOM_IGNORES = ["instances", "hint_engine", "min_detect", "hint_quality", "matte_scale", "despill", "crop", "rgb_arm", "keep_bad"];
+function changedOf(run, schema) {
+  if (!schema) return [];
+  const values = run.values || {}, known = new Map(schema.sections.flatMap(s => s.fields).map(f => [f.key, f])), out = [];
+  for (const key of new Set([...known.keys(), ...Object.keys(values)])) {
+    const v = values[key], f = known.get(key);
+    if (v == null || v === "" || OWN.includes(key) || (f && f.type === "text")) continue;
+    if (run.subject === "room" && ROOM_IGNORES.includes(key) || run.subject === "pair" && key === "instances") continue;
+    if (!f) { out.push({ key, text: `${key.replace(/_/g, " ")} ${v}` }); continue; }          // an option the site no longer has
+    if (f.type === "toggle") { if (!!v !== !!f.default) out.push({ key, text: `${f.label} ${v ? "on" : "off"}` }); continue; }
+    if (f.type === "number" ? f.default == null || Number(v) !== Number(f.default) : String(v) !== String(f.default)) out.push({ key, text: `${f.label} ${f.int ? Number(v).toLocaleString("en-US") : v}` });
+  }
+  return out;
+}
+const what = r => SUBJECT[r.subject] || r.subject || "Object", quality = r => QUALITY[r.quality] || r.quality || "Standard";
+
+/* ---- the report as a file for Excel ---- */
+const cellCsv = v => {
+  if (v == null) return "";
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
+  let s = String(v);
+  if (/^\s*[=+\-@\t\r]/.test(s)) s = "'" + s;         // a cell that starts like a formula would be run by the spreadsheet
+  return /[",;\r\n']/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+const orNull = v => v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
+export function reportCsv(d, schema) {
+  const head = ["Date (UTC)", "Gmail", "Status", "Video seconds", "What", "Quality", "Changed settings", "Frames", "Steps", "GPU minutes", "Credits (USD)", "Credits per video minute (USD)"];
+  const rows = ((d.usage || {}).runs || []).map(r => {
+    const v = r.values || {}, sec = orNull(r.video_sec), cost = orNull(r.credits_usd);
+    return [String(r.when || "").slice(0, 16).replace("T", " "), r.email || `${r.id} (no Gmail yet)`, r.status === "done" ? "finished" : r.status, sec, what(r), quality(r),
+      changedOf(r, schema).filter(c => c.key !== "frames" && c.key !== "steps").map(c => c.text).join("; "), orNull(v.frames), orNull(v.steps),
+      orNull(r.gpu_min), cost, sec > 0 && cost != null ? +(cost / (sec / 60)).toFixed(4) : null];
+  });
+  return "\uFEFF" + [head, ...rows].map(r => r.map(cellCsv).join(",")).join("\r\n") + "\r\n";
+}
+
+export function dashboardHtml(d, { esc, panel, rowsHtml, blocks, notice, schema }) {
+  const m = d.modal || { error: "The dashboard service sent no Modal numbers." }, u = d.usage || {}, st = u.storage || {};
   const table = (head, rows, cls = "") => `<div class="tbl-wrap"><table class="tbl ${cls}"><thead><tr>${head.map(h => `<th scope="col"${h[1] ? ' class="n"' : ""}>${esc(h[0])}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
   const cell = (v, n) => `<td${n ? ' class="n"' : ""}>${v}</td>`;
+  // cols: [heading, classes, shorter label for phones]. The table turns into one block per row on narrow screens, so nothing has to be scrolled sideways. The roles keep it a table for screen readers there.
+  const stack = (cls, cols, rows) => `<table class="tbl stk ${cls}" role="table"><thead role="rowgroup"><tr role="row">${cols.map(([h, c]) => `<th scope="col" role="columnheader" class="${c}">${esc(h)}</th>`).join("")}</tr></thead><tbody role="rowgroup">${rows.map((r, i) =>
+    `<tr role="row"${cls === "runs" && i >= FIRST ? " hidden" : ""}>${r.map((v, j) => j ? `<td role="cell" class="${cols[j][1]}" data-l="${esc(cols[j][2] || cols[j][0])}">${v}</td>` : `<th scope="row" role="rowheader" class="${cols[j][1]}" data-l="${esc(cols[j][2] || cols[j][0])}">${v}</th>`).join("")}</tr>`).join("")}</tbody></table>`;
+  const who = p => p.email ? esc(p.email).replace("@", "<wbr>@") : `<code>${esc(p.id)}</code> <small>no Gmail yet</small>`;
+  const help = (...t) => `<div class="pad">${t.filter(Boolean).map(x => `<p class="help">${esc(x)}</p>`).join("")}</div>`;
 
   /* ---- Modal credit ---- */
   let credit;
@@ -75,35 +121,53 @@ export function dashboardHtml(d, { esc, panel, rowsHtml, blocks, notice }) {
       </div>`, { tag: "USD" });
   }
 
-  /* ---- scans ---- */
-  const bad = s.error ? notice("The scans could not be read", s.error, "bad") : "";
-  // each scan is one row of numbers; what it produced, or why it stopped, sits on a second line under it
-  const noteOf = r => r.error || (r.status === "done" && r.splats ? Number(r.splats).toLocaleString("en-US") + " splats" : r.stage ? "Stage: " + r.stage : "");
-  const recent = s.error ? "" : panel("Latest scans", (s.recent || []).length ? table([["When (UTC)"], ["Account"], ["Status"], ["Took", 1], ["GPU", 1], ["Video", 1]],
-    s.recent.map(r => `<tr${noteOf(r) ? ' class="has-note"' : ""}><th scope="row">${esc(dayLabel(r.created.slice(0, 10)))} <small>${esc(r.created.slice(11, 16))}</small></th>${cell(`<code>${esc(r.user)}</code>`)}${cell(`<span class="${TONE[r.status] || "run"}">${esc(WORD[r.status] || r.status)}</span>`)}${cell(esc(mins(r.minutes)), 1)}${cell(esc(mins(r.gpu_min)), 1)}${cell(esc(r.mb + " MB"), 1)}</tr>`
-      + (noteOf(r) ? `<tr class="note"><td colspan="6"><div>${esc(noteOf(r))}</div></td></tr>` : "")))
-    : `<div class="pad"><p class="help">No scans yet.</p></div>`, { tag: `${(s.recent || []).length} of ${s.total}` });
-  const people = s.error ? "" : panel("Accounts", (s.people || []).length ? table([["Account"], ["Scans", 1], ["Ready", 1], ["Failed", 1], ["GPU time", 1], ["Space", 1], ["Last scan"]],
-    s.people.map(p => `<tr><th scope="row"><code>${esc(p.user)}</code></th>${cell(p.scans, 1)}${cell(p.done, 1)}${cell(p.failed, 1)}${cell(esc(mins(p.gpu_min)), 1)}${cell(esc(p.mb + " MB"), 1)}${cell(esc(p.last ? dayLabel(p.last.slice(0, 10)) : "–"))}</tr>`))
-    + `<div class="pad"><p class="help">Accounts are shown by the first six characters of their sign-in id. Firebase console → Authentication lists the full id next to each e-mail.</p></div>`
-    : `<div class="pad"><p class="help">Nobody has made a scan yet.</p></div>`, { tag: `${s.accounts} total` });
-
-  const b = s.by_status || {};
-  const side = s.error ? bad : panel("Scans", rowsHtml([
-      ["All time", String(s.total)], ["This month", String(s.this_month)],
-      ["Ready", `<span class="ok">${b.done || 0}</span>`], ["Failed", `<span class="${b.failed ? "bad" : ""}">${b.failed || 0}</span>`],
-      ["Success rate", s.success == null ? "–" : Math.round(s.success * 100) + " %"],
-      ["Typical time", esc(mins(s.median_minutes))], ["GPU time this month", esc(mins(s.gpu_min_month))],
-    ]), { cls: "sheet" })
-    + panel("Queue", rowsHtml([
-      ["Running now", `<span class="${s.active ? "run" : ""}">${s.active}</span>`], ["Waiting to start", String(s.waiting)],
-      s.oldest_wait_min != null ? ["Longest wait", `<span class="${s.oldest_wait_min > 10 ? "warn" : ""}">${esc(mins(s.oldest_wait_min))}</span>`] : null,
-    ]) + (s.oldest_wait_min > 10 ? `<div class="pad"><p class="help">Uploads are normally picked up within 2 minutes. A longer wait means Modal is not starting runs: out of credit, paused, or two scans already running.</p></div>` : ""),
-      { tag: s.oldest_wait_min > 10 ? `<span class="warn">Held up</span>` : s.active || s.waiting ? `<span class="run">Busy</span>` : `<span class="ok">Clear</span>` })
-    + panel("Storage", rowsHtml([["Videos", esc(st.video_mb + " MB")], ["Scan files", esc(st.result_mb + " MB")], ["Limit", esc(st.limit_mb >= 1024 ? st.limit_mb / 1024 + " GB" : st.limit_mb + " MB")]])
-      + `<div class="pad">${blocks(st.frac, 24)}<p class="help">Supabase's free space for everyone's videos and scans together.</p></div>`, { tag: `${Math.round((st.frac || 0) * 100)} % used` });
   const spent = m.error ? "" : panel("Where it went", rowsHtml(Object.entries(m.by_resource || {}).map(([k, v]) => [RES[k] || k + " GPU", esc(usd(v))])
     .concat(Object.entries(m.by_app || {}).filter(([k]) => k !== "majja3d").map(([k, v]) => ["Other app: " + k, esc(usd(v))]))), { tag: "This month" });
 
-  return { main: credit + chart + recent + people, side: side + spent };
+  /* ---- who used what ---- */
+  if (!d.usage || u.error) {
+    const why = d.usage ? notice("Usage could not be read", u.error, "bad")
+      : notice("No numbers per person yet", "The dashboard service is still the older version. Once it has been updated, press Refresh to see Gmails, credits and the report.");
+    return { top: panel("People", why), main: credit + chart, side: spent, wide: "" };
+  }
+  const people = u.people || [], runs = u.runs || [], eff = u.efficiency || [], t = u.totals || {}, mo = u.month || {}, price = u.price || {};
+  const held = u.held_up_min ? `<section class="panel">${notice("Uploads are waiting too long", `The longest wait is ${mins(u.held_up_min)}; normally a scan starts within 2 minutes. This usually means the Modal credit has run out, Modal is paused, or two scans are already running.`)}</section>` : "";
+  const gaps = [u.names === false && "Gmails appear once the new database step has been run.", u.log === false && "Deleted scans and earlier attempts are not counted yet."];
+  const how = `Credits are US dollars of Modal credit, and an estimate: GPU time × ${price.usd_per_gpu_hour == null ? "the price per GPU hour" : usd(price.usd_per_gpu_hour)}${price.usd_per_gpu_hour == null ? "" : price.how === "list" ? ", Modal's list price per GPU hour until this month's bill can be used" : ", this month's real price per GPU hour"}.`;
+
+  const peopleP = panel("People", people.length ? stack("people", [["Gmail", "who"], ["Credits this month", "n cr"], ["Credits in total", "n cr"], ["Runs", "n"], ["GPU time", "n"], ["Storage", "n"]],
+      people.map(p => [who(p), esc(usd(p.credits_month_usd)), esc(usd(p.credits_usd)),
+        `${esc(p.runs)}${p.runs ? `<small>${esc(p.finished)} finished${p.failed ? `, <span class="bad">${esc(p.failed)} failed</span>` : ""}</small>` : ""}`, esc(mins(p.gpu_min)),
+        `${esc(megs(p.total_mb))}${p.total_mb ? `<small>${esc(megs(p.video_mb))} videos</small><small>${esc(megs(p.files_mb))} scans</small>` : ""}`]))
+      + help(how, ...gaps, u.names !== false && people.some(p => !p.email) && "“No Gmail yet” changes to the address the next time that person opens the site.")
+    : help("Nobody has signed in yet.", ...gaps), { tag: people.length ? esc(`${people.length} ${people.length === 1 ? "person" : "people"}`) : "" });
+
+  /* ---- how well the GPU backend does its job ---- */
+  const all = (mo.scans_usd || 0) + (mo.other_usd || 0), share = mo.other_usd == null || !all ? null : mo.other_usd / all;
+  const fact = (v, sub) => `${esc(v)}<small>${esc(sub)}</small>`;
+  const failed = r => `${esc(r.runs)}${r.failed ? `<small class="bad">${esc(r.failed)} failed</small>` : ""}`;
+  const dated = w => `${esc(dayLabel(String(w).slice(0, 10)))}${String(w).slice(0, 4) === String(d.at).slice(0, 4) ? "" : " " + esc(String(w).slice(0, 4))} <small>${esc(String(w).slice(11, 16))}</small>`;
+  const setting = r => [what(r), quality(r), ...changedOf(r, schema).map(c => c.text)].map(esc).join(" · ") + (r.status === "failed" ? ` <span class="bad">Failed</span>` : "");
+  const wide = panel("Report", !runs.length ? help("No finished or failed runs yet. The report starts with the first one.") : `
+    ${rowsHtml([
+      ["Per finished scan", fact(usd(t.per_finished_usd), "credit, all time")], ["Per minute of video", fact(usd(t.usd_per_video_min), t.usd_per_video_min == null ? "no video lengths recorded yet" : "credit, finished scans")],
+      ["Lost to failed runs", fact(usd(t.failed_usd), `${t.failed || 0} of ${t.runs || 0} runs, all time`)],
+      ["Not spent on scans", fact(share == null ? "–" : Math.round(share * 100) + " %", share == null ? "Modal's usage is needed for this" : `${usd(mo.other_usd)} of ${usd(all)} this month`)],
+    ]).replace('class="rows"', 'class="rows four money facts"')}
+    ${share == null ? "" : help("Not spent on scans is the check for new uploads, this page and tests.")}
+    <h3 class="rep-h">By quality</h3>
+    ${stack("eff", [["Quality", "who"], ["Runs", "n"], ["Video length", "n"], ["GPU time", "n"], ["Credits", "n"], ["Credits per video minute", "n"]],
+      eff.map(e => [esc(quality(e)), failed(e), esc(length(e.video_sec)), esc(mins(e.gpu_min)), esc(usd(e.credits_usd)), esc(usd(e.usd_per_video_min))]))}
+    ${help("Length, GPU time and credits are averages of the finished runs.")}
+    <h3 class="rep-h">Every run</h3>
+    ${stack("runs", [["Date (UTC)", "dt", "Date"], ["Gmail", "who"], ["Video length", "n", "Length"], ["Settings", "set"], ["GPU time", "n"], ["Credits", "n cr"]],
+      runs.map(r => [dated(r.when), who(r), esc(length(r.video_sec)), setting(r), esc(mins(r.gpu_min)), esc(usd(r.credits_usd))]))}
+    ${runs.length > FIRST ? `<div class="rep-all"><button class="btn sm" id="dAll" aria-expanded="false" data-more="Show all ${runs.length} runs" data-less="Show the first ${FIRST}">Show all ${runs.length} runs</button></div>` : ""}
+    ${help(runs.some(r => r.video_sec == null) && "– means the video length was not recorded; older runs have none.", !schema && "The names of the settings could not be loaded, so changed options are missing here and in the download.",
+      runs.length >= 500 && "Only the latest 500 runs are listed.", u.log === false && gaps[1]).replace('<div class="pad"></div>', "")}`,
+    { tag: runs.length ? `<button class="btn sm" id="dCsv">Download report</button>` : "" });
+
+  const storage = panel("Storage", rowsHtml([["Videos", esc(megs(st.video_mb))], ["Scan files", esc(megs(st.result_mb))], ["Limit", esc(st.limit_mb >= 1024 ? st.limit_mb / 1024 + " GB" : megs(st.limit_mb))]])
+    + `<div class="pad">${blocks(st.frac || 0, 24)}<p class="help">Supabase's free space for everyone's videos and scans together.</p></div>`, { tag: `${Math.round((st.frac || 0) * 100)} % used` });
+  return { top: held + peopleP, main: credit + chart, side: storage + spent, wide };
 }

@@ -42,6 +42,23 @@ def patch(sid, _timeout=60, **fields):
     r.raise_for_status()
 
 
+def gone(sid):
+    """True when the scan has been deleted. When that cannot be found out, the run carries on."""
+    try: return not rows(f"select=id&id=eq.{sid}")
+    except Exception as e: log("could not look up", sid, e); return False  # noqa
+
+
+def settle(sid, status, seconds, video_seconds=None):
+    """Fill in what a run used when its scan was deleted under way: the database then left a line without a status in usage_log
+    (supabase/schema.sql, usage_deleted). For every other scan there is no such line and nothing happens. Never stops a run."""
+    f = {"status": status, "gpu_seconds": max(1, round(seconds)), "backend": "modal", "ended_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if video_seconds: f["video_seconds"] = video_seconds
+    try:
+        requests.patch(f"{URL}/rest/v1/usage_log?scan_id=eq.{sid}&status=is.null", headers={**H, "Content-Type": "application/json", "Prefer": "return=minimal"},
+                       data=json.dumps(f), timeout=30).raise_for_status()
+    except Exception as e: log("usage of a deleted scan not saved:", e)  # noqa
+
+
 def note(s, text):
     """Tell the owner why a scan is still waiting (shown on its page). The status stays as it is, and the row is only
     written when the text changes, so updated_at keeps meaning "when this scan last moved"."""
@@ -53,6 +70,7 @@ def note(s, text):
 JOB_RE = re.compile(r"=== job .*\((\d+) frames, (\d+) steps")           # tools/pipeline.py: the job header
 STAGE_RE = re.compile(r"--- stage (\d+)/(\d+): (\w+) ---")              # tools/pipeline.py: a stage starts
 ARM_RE = re.compile(r"\$ .*gsplat_train\.py.*brush_data[\\/](alpha|rgb)\b")   # tools/pipeline.py: a training arm starts (alpha, then rgb)
+SOURCE_RE = re.compile(r"\bsource \d+x\d+ [\d.]+ fps ([\d.]+) s -> about \d+ candidate")    # tools/pipeline.py: the video's size and length ("None s" when unknown)
 STEP_RE = re.compile(r"^\s*step (\d+) loss ")                           # cloud/gsplat_train.py: every 500 steps
 
 
@@ -60,7 +78,9 @@ def progress_reporter(sid, base=None, min_gap=45, send=None):
     """Returns a function to feed the pipeline's output to, line by line. It keeps metrics.progress on the scan row current:
     {"stage": "train", "index": 8, "of": 10, "step": 6500, "steps": 15000, "arm": 1, "at": "<UTC time of the last output>"},
     which the site shows as live progress. A new stage is written at once; anything else at most every min_gap seconds.
+    The video's length is added to base itself as "video_seconds", so whoever passed base in can put it into the final metrics.
     A failed write is dropped: reporting must never stop a run."""
+    base = {} if base is None else base
     send = send or (lambda m: patch(sid, _timeout=10, metrics=m))     # short timeout: the pipeline's output waits on this
     st = {"t": 0.0, "p": {}, "steps": None}
 
@@ -70,6 +90,9 @@ def progress_reporter(sid, base=None, min_gap=45, send=None):
         if m:
             p = st["p"] = {"index": int(m.group(1)), "of": int(m.group(2)), "stage": m.group(3)}; fresh = True
             if p["stage"] == "train" and st["steps"]: p["steps"] = st["steps"]
+        elif SOURCE_RE.search(line):
+            sec = float(SOURCE_RE.search(line).group(1))
+            if 0 < sec < 86400: base["video_seconds"] = round(sec, 2)
         elif JOB_RE.search(line):
             st["steps"] = int(JOB_RE.search(line).group(2))
         elif p.get("stage") == "train":
@@ -79,7 +102,7 @@ def progress_reporter(sid, base=None, min_gap=45, send=None):
         now = time.time()
         if not p or (not fresh and now - st["t"] < min_gap): return
         st["t"] = now
-        try: send({**(base or {}), "progress": {**p, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}})
+        try: send({**base, "progress": {**p, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}})
         except Exception as e: log("progress not saved:", e)  # noqa
     return feed
 
@@ -194,7 +217,7 @@ def submit(s):
         download("videos", s["video_path"], vid)
         res = kr("submit", vid, "--name", name, "--args-json", json.dumps(args_for(s.get("settings"))))
         if not res.get("ok"): raise RuntimeError(res.get("error") or "Kaggle submit failed")
-        patch(sid, status="queued", kaggle_name=name, error=None)
+        patch(sid, status="queued", kaggle_name=name, error=None, metrics=None)     # a retry starts without the last attempt's numbers
     except Exception as e:  # noqa
         log("submit failed", sid, e)
         patch(sid, status="failed", error=f"Could not start the run: {str(e)[:300]}")
@@ -313,11 +336,19 @@ def submit_modal(s):
     try:
         fn = modal.Function.from_name("majja3d", "run_scan")
         call = fn.spawn({k: s.get(k) for k in ("id", "user_id", "video_path", "title")}, args_for(s.get("settings")))
-        patch(s["id"], status="queued", kaggle_name="modal:" + call.object_id, error=None)
+        patch(s["id"], status="queued", kaggle_name="modal:" + call.object_id, error=None, metrics=None)     # a retry starts without the last attempt's numbers
         return None
     except Exception as e:  # noqa
         log("modal submit failed:", repr(e))
         return (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
+
+
+def run_lost(s, why, seconds=3600):
+    """Mark a run failed that ended without saying so. Unless the caller knows its GPU time, it is counted as one hour; the video length, if the run got that far, is kept."""
+    cur = rows(f"select=status,metrics&id=eq.{s['id']}")
+    if not cur or cur[0]["status"] in ("done", "failed"): return
+    old = cur[0].get("metrics") if isinstance(cur[0].get("metrics"), dict) else {}
+    patch(s["id"], status="failed", error=why, metrics={"backend": "modal", "gpu_seconds": seconds, **{k: old[k] for k in ("video_seconds",) if old.get(k)}})
 
 
 def poll_modal(s):
@@ -328,18 +359,15 @@ def poll_modal(s):
     except ImportError: OutputExpiredError = ()
     try:
         modal.FunctionCall.from_id(s["kaggle_name"].split(":", 1)[1]).get(timeout=0)
-    except (FunctionTimeoutError, OutputExpiredError):
-        pass                                                   # the run hit its 3 h limit, or ended so long ago that Modal dropped its result: handled below
+    except FunctionTimeoutError:
+        return run_lost(s, "The GPU run was stopped at its 3 hour limit.", 3 * 3600)      # run_scan's timeout in cloud/modal_app.py
+    except OutputExpiredError:
+        pass                                                   # it ended so long ago that Modal dropped its result: handled below
     except (ModalTimeout, TimeoutError):
         return                                                 # no result yet: still running
     except Exception as e:  # noqa
-        cur = rows(f"select=status&id=eq.{s['id']}")
-        if cur and cur[0]["status"] not in ("done", "failed"):
-            patch(s["id"], status="failed", error=f"The GPU run stopped: {str(e)[:250]}", metrics={"backend": "modal", "gpu_seconds": 3600})
-        return
-    cur = rows(f"select=status&id=eq.{s['id']}")
-    if cur and cur[0]["status"] not in ("done", "failed"):
-        patch(s["id"], status="failed", error="The GPU run ended without saving a result.", metrics={"backend": "modal", "gpu_seconds": 3600})
+        return run_lost(s, f"The GPU run stopped: {str(e)[:250]}")
+    run_lost(s, "The GPU run ended without saving a result.")
 
 
 def main():
