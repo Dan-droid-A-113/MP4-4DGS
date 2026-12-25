@@ -8,13 +8,9 @@ const M4 = {
   trans(x, y, z) { const m = M4.ident(); m[12] = x; m[13] = y; m[14] = z; return m; },
   scale(s) { const m = M4.ident(); m[0] = m[5] = m[10] = s; return m; },
   rotY(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]); },
+  rotX(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]); },
+  rotZ(a) { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]); },
   rotX180() { return new Float32Array([1,0,0,0, 0,-1,0,0, 0,0,-1,0, 0,0,0,1]); },
-  lookAt(e, t, u) {
-    let zx = e[0]-t[0], zy = e[1]-t[1], zz = e[2]-t[2], zl = Math.hypot(zx, zy, zz); zx /= zl; zy /= zl; zz /= zl;
-    let xx = u[1]*zz - u[2]*zy, xy = u[2]*zx - u[0]*zz, xz = u[0]*zy - u[1]*zx, xl = Math.hypot(xx, xy, xz); xx /= xl; xy /= xl; xz /= xl;
-    const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
-    return new Float32Array([xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0, -(xx*e[0]+xy*e[1]+xz*e[2]), -(yx*e[0]+yy*e[1]+yz*e[2]), -(zx*e[0]+zy*e[1]+zz*e[2]), 1]);
-  },
 };
 
 /* ---------------- PLY parsing (binary little endian, any property order) ---------------- */

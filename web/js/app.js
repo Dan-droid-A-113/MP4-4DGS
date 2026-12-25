@@ -1,11 +1,11 @@
-import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261228";
-import { openViewer, newState, BGS } from "./viewer.js?v=20261228";
-import { renderHome, PIPELINE } from "./home.js?v=20261228";
-import { startFluid } from "./fluid.js?v=20261228";
-import { shrinkVideo } from "./shrink.js?v=20261228";
-import { openCapture, canCapture } from "./capture.js?v=20261228";
-import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261228";
-import { adminUrl, fetchDashboard, dashboardHtml, reportCsv } from "./admin.js?v=20261228";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261229";
+import { openViewer, newState, BGS } from "./viewer.js?v=20261229";
+import { renderHome, PIPELINE } from "./home.js?v=20261229";
+import { startFluid } from "./fluid.js?v=20261229";
+import { shrinkVideo } from "./shrink.js?v=20261229";
+import { openCapture, canCapture } from "./capture.js?v=20261229";
+import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261229";
+import { adminUrl, fetchDashboard, dashboardHtml, reportCsv } from "./admin.js?v=20261229";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -614,13 +614,12 @@ async function scan(id) {
     <div class="grp">
       <button class="b" id="cmp" aria-pressed="false" title="Show two versions side by side with one camera"${made.length < 2 ? " disabled" : ""}>Compare</button>
       <button class="b" data-t="spin" aria-pressed="false" title="Turntable">Spin</button>
-      <button class="b" data-t="flip" aria-pressed="false" title="Flip the up axis if the model loads upside down">Flip up</button>
       <button class="b" data-t="points" aria-pressed="false" title="Show every splat as a dot">Points</button>
       <button class="b" data-t="ascii" aria-pressed="false" title="Draw the model as text characters">ASCII</button>
     </div>
     <div class="grp"><span class="vtitle" style="max-width:none">Size</span><input type="range" id="size" min="0.3" max="2.5" step="0.05" value="1" aria-label="Splat size"><button class="b" id="bg" title="Background">Black</button></div>
     <div class="grp">
-      <button class="b" id="reset" title="Reset view">Reset</button>
+      <button class="b" id="reset" title="Back to upright and the first view">Reset</button>
       <button class="b" id="shot" title="Save a PNG of the view">Screenshot</button>
       <a class="b" id="dl" download>Download</a>
       <button class="b danger" id="del">Delete</button>
@@ -628,10 +627,10 @@ async function scan(id) {
     </div>
   </div>
   <div id="vmsg"><div><b id="ldTitle">Loading</b><span id="ldText"></span><div id="ldBar">${blocks(0, 16)}</div></div></div>
-  <div id="vhelp">${room ? "You start inside the room · drag to look around · scroll or pinch to move in and out" : "Drag to orbit · right-drag or two fingers to pan · scroll or pinch to zoom"}</div>
+  <div id="vhelp">${room ? "You start inside the room · drag to look around · scroll or pinch to move in and out" : matchMedia("(pointer: coarse)").matches ? "Drag to turn · two fingers to move, zoom and tilt" : "Drag to turn · Alt-drag to tilt · right-drag to move · scroll to zoom"}</div>
   <div id="vinfo"></div>`;
   $("#more").onclick = () => { const open = $("#vmore").classList.toggle("open"); $("#more").setAttribute("aria-expanded", String(open)); $("#more").textContent = open ? "Less" : "More"; };
-  const state = newState(!!(s.flip ?? m.flip), room && !m.view ? 0.45 : 2.6, m.view), V = [null, null], cur = [first, second];   // a room is entered, not circled
+  const state = newState(room && !m.view ? 0.45 : 2.6, m.view), V = [null, null], cur = [first, second];   // a room is entered, not circled
   viewers = V;
   let alive = true; const loop = () => { if (!alive || !document.body.classList.contains("viewer-open")) return; if (state.spin) { state.spinA += 0.006; state.v++; } requestAnimationFrame(loop); }; requestAnimationFrame(loop);
   stopLoop = () => { alive = false; };

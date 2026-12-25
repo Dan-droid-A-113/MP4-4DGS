@@ -5,13 +5,17 @@ looking down at a table comes out tilted by that much. Here the real up directio
 the PLY is turned so that up is exactly -Y, the axis convention of 3DGS files (COLMAP's: x right, y down, z forward), which is
 what the site's viewer and tools such as SuperSplat expect.
 
-How up is found, in order of trust (measured on 23 real jobs, see docs/DECISIONS.md):
-  1. A phone's picture is normally kept level, so every camera's "right" axis lies in the horizontal plane. When the right axes
+How up is found, in order of trust (measured on 23 real jobs, 12 of them against the phone's own gravity, see docs/DECISIONS.md):
+  1. The ground: the largest flat surface in the 3D points, when every camera is on one side of it looking onto it and the camera path
+     agrees that it is level (a wall is flat too).
+  2. A phone's picture is normally kept level, so every camera's "right" axis lies in the horizontal plane. When the right axes
      really do lie in one plane, its normal is the vertical.
-  2. If they do not (the phone was rolled while circling a small object) but the camera positions lie in a plane (a ring around
+  3. If they do not (the phone was rolled while circling a small object) but the camera positions lie in a plane (a ring around
      the subject), that plane's normal is the vertical.
-  3. Otherwise nothing is trustworthy and the file is left as it is.
-The sign always comes from the cameras' own "up" axes.
+  4. Otherwise nothing is trustworthy and the file is left as it is.
+Which end of that line is up: the ground's camera side; or, when the cameras clearly look along the line (filming down at something), the
+end they came from. Both hold even if the phone saved the video upside down or sideways, which happens when filming starts with the
+phone pointing at the floor. Only when they look level (a person, a room) do the cameras' own "up" axes decide.
 
 Usage: python orient.py <colmap images.txt> <in.ply> [<in.ply> ...]     (each PLY is rewritten in place)"""
 import json, sys
@@ -21,6 +25,7 @@ import numpy as np
 C0, C1 = 0.28209479177387814, 0.4886025119029199
 C2 = (1.0925484305920792, -1.0925484305920792, 0.31539156525252005, -1.0925484305920792, 0.5462742152960396)
 C3 = (-0.5900435899266435, 2.890611442640554, -0.4570457994644658, 0.3731763325901154, -0.4570457994644658, 1.445305721320277, -0.5900435899266435)
+LOOK = 0.45                                     # mean camera direction against the vertical (sine, about 27 degrees) from which "looking down" decides the sign
 TYPES = {"float": "<f4", "float32": "<f4", "double": "<f8", "uchar": "u1", "uint8": "u1", "int": "<i4", "uint": "<u4", "short": "<i2", "ushort": "<u2"}
 
 
@@ -42,25 +47,54 @@ def read_cameras(images_txt):
     return np.array(Rs), np.array(C)
 
 
-def find_up(Rs, centres=None):
-    """Unit up vector in world axes, and how it was found ("level" or "ring"). Raises ValueError when the cameras give no clear answer."""
+def plane_of(axes):
+    """Normal of the plane a bundle of directions fans out over, or None when it does not lie in one."""
+    w, V = np.linalg.eigh(axes.T @ axes / len(axes))           # ascending eigenvalues
+    return V[:, 0] if w[0] < 0.05 * w[2] and w[1] > max(8 * w[0], 0.005 * w[2]) else None
+
+
+def ground(points, centres, ahead):
+    """Normal of the largest flat surface among the 3D points when it can be the ground the subject stands on: it holds a good share of the
+    points, every camera is on the same side of it, and on average they look onto it. Points towards the cameras; None when there is no such surface."""
+    P, C = np.asarray(points, np.float64), np.asarray(centres, np.float64)
+    if len(P) < 200: return None
+    rng = np.random.default_rng(0); thr = 0.01 * np.linalg.norm(np.percentile(P, 90, 0) - np.percentile(P, 10, 0))
+    T = P if len(P) <= 20000 else P[rng.choice(len(P), 20000, replace=False)]; best, m = 0, None
+    for _ in range(800):
+        s = T[rng.choice(len(T), 3, replace=False)]; n = np.cross(s[1] - s[0], s[2] - s[0]); ln = np.linalg.norm(n)
+        if ln < 1e-12: continue
+        k = np.abs((T - s[0]) @ (n / ln)) < thr
+        if k.sum() > best: best, m = int(k.sum()), k
+    if best < 0.2 * len(T): return None
+    F = T[m]; mid = F.mean(0); n = np.linalg.svd(F - mid, full_matrices=False)[2][2]; h = (C - mid) @ n
+    if np.median(h) < 0: n, h = -n, -h
+    return n if (h > 0).mean() > 0.95 and ahead @ n < -0.3 else None
+
+
+def find_up(Rs, centres=None, points=None):
+    """Unit up vector in world axes, and how it was found ("ground", "level", "sideways" or "ring"). Raises ValueError when there is no clear answer."""
     Rs = np.asarray(Rs, np.float64)
     if len(Rs) < 8: raise ValueError("too few cameras to find the up direction")
-    right, up = Rs[:, 0, :], -Rs[:, 1, :]       # rows of R are the camera's x (right), y (down), z (forward) axes in world axes
-    mean_up = up.mean(0)
-    if np.linalg.norm(mean_up) < 0.15: raise ValueError("the cameras do not agree on an up direction")
-    w, V = np.linalg.eigh(right.T @ right / len(right))        # ascending eigenvalues
-    n, how = None, None
-    if w[0] < 0.05 * w[2] and w[1] > max(8 * w[0], 0.005 * w[2]):          # the right axes fan out over one plane
-        n, how = V[:, 0], "level"
-    elif centres is not None:
+    right, up, ahead = Rs[:, 0, :], -Rs[:, 1, :], Rs[:, 2, :].mean(0)   # rows of R are the camera's x (right), y (down), z (forward) axes in world axes
+    mean_up = up.mean(0); lines = {}
+    if (n := plane_of(right)) is not None: lines["level"] = n    # the right axes fan out over the horizontal plane
+    if (n := plane_of(up)) is not None: lines["sideways"] = n    # so do the "up" axes of a video saved a quarter turn off
+    if centres is not None:
         c = np.asarray(centres, np.float64); wc, Vc = np.linalg.eigh(np.cov((c - c.mean(0)).T))
-        if wc[0] < 0.1 * wc[2] and wc[1] > max(4 * wc[0], 0.05 * wc[2]):   # the cameras sit on a ring
-            n, how = Vc[:, 0], "ring"
-    if n is None: raise ValueError("the phone was turned too freely to tell which way is up")
+        if wc[0] < 0.1 * wc[2] and wc[1] > max(4 * wc[0], 0.05 * wc[2]): lines["ring"] = Vc[:, 0]              # the cameras sit on a ring
+    # the ground itself is the best level there is, but a wall is flat too: the cameras have to back it up
+    g = ground(points, centres, ahead) if points is not None and centres is not None else None
+    hints = [*lines.values()] + ([mean_up / np.linalg.norm(mean_up)] if np.linalg.norm(mean_up) > 0.15 else [])
+    if g is not None and any(abs(g @ h) > 0.82 for h in hints): return g, "ground"
+    how = next((k for k in ("level", "ring") if k in lines), None)
+    if how is None and "sideways" in lines and abs(ahead @ lines["sideways"]) > LOOK: how = "sideways"
+    if how is None: raise ValueError("the phone was turned too freely to tell which way is up")
+    n = lines[how]; look = float(ahead @ n)
+    if abs(look) > LOOK: return (-n if look > 0 else n), how     # filmed looking down at the subject: up is behind the camera's gaze, however the phone was held
+    if np.linalg.norm(mean_up) < 0.15: raise ValueError("the cameras do not agree on an up direction")
     if n @ mean_up < 0: n = -n
     if n @ mean_up / np.linalg.norm(mean_up) < 0.25: raise ValueError("the camera path and the cameras' own up disagree")
-    return n / np.linalg.norm(n), how
+    return n, how
 
 
 def rot_between(a, b):
@@ -73,9 +107,9 @@ def rot_between(a, b):
     return np.eye(3) + K + K @ K / (1 + c)
 
 
-def levelling(Rs, centres=None):
+def levelling(Rs, centres=None, points=None):
     """Rotation that puts the scene's up on -Y, with the tilt it removes in degrees."""
-    up, how = find_up(Rs, centres)
+    up, how = find_up(Rs, centres, points)
     target = np.array([0.0, -1.0, 0.0])
     return rot_between(up, target), {"up_before": [round(float(x), 4) for x in up], "tilt_deg": round(float(np.degrees(np.arccos(np.clip(up @ target, -1, 1)))), 1), "method": how}
 
@@ -166,9 +200,15 @@ def start_view(images_txt, R):
     R = np.asarray(R); return {"eye": [round(float(v), 4) for v in R @ eye], "at": [round(float(v), 4) for v in R @ (eye + d * fwd)]}
 
 
+def read_points(images_txt):
+    """The 3D points COLMAP found, [n,3], from the points3D.txt next to images.txt. None when there is no such file."""
+    p = Path(images_txt).with_name("points3D.txt")
+    return np.array([[float(v) for v in l.split(None, 4)[1:4]] for l in p.read_text().splitlines() if l.strip() and not l.startswith("#")]) if p.exists() else None
+
+
 def level_files(images_txt, plys):
     """Turn every PLY upright with the same rotation. Returns what was done; raises without touching a file if up cannot be found."""
-    R, info = levelling(*read_cameras(images_txt))
+    R, info = levelling(*read_cameras(images_txt), read_points(images_txt))
     done = []
     for p in plys:
         head, arr = read_ply(p); rotate_splats(arr, R)

@@ -90,3 +90,18 @@ disappears when its owner deletes it, so credits would have shrunk over time. Th
 Room mode was live but a tab opened before the release kept running the old code, so it looked missing. Every page now asks which version
 is current and reloads when it is newer, never while a video is chosen, uploading, being filmed or a scan is open. The upload page also
 asks what is being scanned first: the camera button used to come before that question, so it always opened in Object mode.
+
+## D-019 (2026-12-26): up comes from the ground, and the viewer turns without limits
+The owner reported scans opening upside down. The three scans on the site predate the upright step (D-013), so they keep COLMAP's tilt; the
+viewer's fixed half-turn showed the one checked upright but leaning, and its "Flip up" button, lit by default, turned it over when pressed.
+D-013 also had a real gap: the sign of "up" came only from how the phone was held, so a video saved with a wrong rotation tag (common when
+filming starts with the phone pointing down) gave an upside-down scan.
+
+`cloud/orient.py` now looks for the ground first: the largest flat surface in the sparse points, with every camera on one side and looking
+onto it, confirmed by the camera path so that a wall is not taken for a floor. Without one, the D-013 rules give the line, and when the cameras
+look down by more than about 27 degrees, up is the end they came from. Measured on 12 Objectron clips against the phone's own gravity:
+median error 4.5 -> 1.3 degrees, worst 10.8 -> 6.9. With the poses of all 23 local jobs turned by 180 degrees (a wrong tag): upside down in
+22 before, 6 after. Those 6 are one clip filmed level (a person, a room looks the same), where nothing but the picture tells up from down.
+
+The viewer turns past the poles and can be tilted (Alt-drag, or a two-finger twist), Reset returns to upright, and "Flip up" is gone.
+Scans made before D-013 stay tilted: their camera poses were not kept.
