@@ -142,6 +142,30 @@ def rotate_splats(arr, R):
     return arr
 
 
+def start_view(images_txt, R):
+    """Where a viewer should open the scan: a place the camera really stood, looking at what it filmed, because a scan is only sharp from
+    about where it was filmed. -> {"eye": [3], "at": [3]} in the levelled axes, or None. The camera chosen is the one that sees most points."""
+    xyz = {}
+    for l in open(Path(images_txt).with_name("points3D.txt")):
+        p = l.split()
+        if len(p) >= 8 and not l.startswith("#"): xyz[p[0]] = [float(v) for v in p[1:4]]
+    lines = [l for l in Path(images_txt).read_text().splitlines() if not l.startswith("#")]; best = None
+    for i in range(0, len(lines) - 1, 2):
+        ids = [j for j in set(lines[i + 1].split()[2::3]) if j in xyz]
+        if best is None or len(ids) > len(best[1]): best = (i, ids)
+    if best is None or len(best[1]) < 20: return None
+    p = [float(v) for v in lines[best[0]].split()[1:8]]; Rc = qvec2rot(p[:4]); eye = -Rc.T @ np.array(p[4:]); fwd = Rc[2]
+    far = float(np.median((np.array([xyz[j] for j in best[1]]) - eye) @ fwd))
+    if not far > 0: return None
+    # the point all cameras look at, when there is one (walking round a subject); else half way to what this camera sees (a room)
+    Rs, C = read_cameras(images_txt); F = Rs[:, 2]; P = np.eye(3)[None] - F[:, :, None] * F[:, None, :]
+    A, b = P.sum(0), (P @ C[:, :, None]).sum(0)[:, 0]; d = 0.5 * far
+    if np.linalg.cond(A) < 1e4:
+        q = np.linalg.solve(A, b); t = float((q - eye) @ fwd)
+        if (((q - C) * F).sum(1) > 0).mean() > 0.8 and 0.2 * far < t < 1.5 * far: d = t
+    R = np.asarray(R); return {"eye": [round(float(v), 4) for v in R @ eye], "at": [round(float(v), 4) for v in R @ (eye + d * fwd)]}
+
+
 def level_files(images_txt, plys):
     """Turn every PLY upright with the same rotation. Returns what was done; raises without touching a file if up cannot be found."""
     R, info = levelling(*read_cameras(images_txt))
@@ -150,6 +174,8 @@ def level_files(images_txt, plys):
         head, arr = read_ply(p); rotate_splats(arr, R)
         tmp = Path(str(p) + ".tmp"); tmp.write_bytes(head + arr.tobytes()); tmp.replace(p); done.append(Path(p).name)
     info.update(files=done, rotation=[[round(float(v), 6) for v in row] for row in R])
+    try: info["view"] = start_view(images_txt, R)
+    except Exception as e: info["view"] = None; print("no start view:", str(e)[:200], file=sys.stderr)  # noqa  (a nicety: the files are already upright)
     return info
 
 

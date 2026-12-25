@@ -1,11 +1,11 @@
-import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261226";
-import { openViewer, newState, BGS } from "./viewer.js?v=20261226";
-import { renderHome, PIPELINE } from "./home.js?v=20261226";
-import { startFluid } from "./fluid.js?v=20261226";
-import { shrinkVideo } from "./shrink.js?v=20261226";
-import { openCapture, canCapture } from "./capture.js?v=20261226";
-import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261226";
-import { adminUrl, fetchDashboard, dashboardHtml } from "./admin.js?v=20261226";
+import { makeBackend, STATUS, STEPS, VARIANTS, hasVariant } from "./backend.js?v=20261227";
+import { openViewer, newState, BGS } from "./viewer.js?v=20261227";
+import { renderHome, PIPELINE } from "./home.js?v=20261227";
+import { startFluid } from "./fluid.js?v=20261227";
+import { shrinkVideo } from "./shrink.js?v=20261227";
+import { openCapture, canCapture } from "./capture.js?v=20261227";
+import { LIMITS, ADMIN_LOCK } from "./config.js?v=20261227";
+import { adminUrl, fetchDashboard, dashboardHtml } from "./admin.js?v=20261227";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -610,7 +610,7 @@ async function scan(id) {
   <div id="vhelp">${room ? "You start inside the room · drag to look around · scroll or pinch to move in and out" : "Drag to orbit · right-drag or two fingers to pan · scroll or pinch to zoom"}</div>
   <div id="vinfo"></div>`;
   $("#more").onclick = () => { const open = $("#vmore").classList.toggle("open"); $("#more").setAttribute("aria-expanded", String(open)); $("#more").textContent = open ? "Less" : "More"; };
-  const state = newState(!!(s.flip ?? m.flip), room ? 0.45 : 2.6), V = [null, null], cur = [first, second];   // a room is entered, not circled
+  const state = newState(!!(s.flip ?? m.flip), room && !m.view ? 0.45 : 2.6, m.view), V = [null, null], cur = [first, second];   // a room is entered, not circled
   viewers = V;
   let alive = true; const loop = () => { if (!alive || !document.body.classList.contains("viewer-open")) return; if (state.spin) { state.spinA += 0.006; state.v++; } requestAnimationFrame(loop); }; requestAnimationFrame(loop);
   stopLoop = () => { alive = false; };
@@ -630,7 +630,7 @@ async function scan(id) {
     try {
       const url = await api.plyUrl(s, key);
       if (i === 0) { $("#dl").href = url; $("#dl").download = `${(s.title || "scan").replace(/[^\w-]+/g, "_")}_${key}.ply`; }
-      const v = await openViewer(cv, url, { state, onProgress: (p, got) => { $("#ldBar").innerHTML = blocks(p ?? 0.5, 16); $("#ldText").textContent = mb(got); } });
+      const v = await openViewer(cv, url, { state, whole: room || key === "rgb", onProgress: (p, got) => { $("#ldBar").innerHTML = blocks(p ?? 0.5, 16); $("#ldText").textContent = mb(got); } });
       if (!alive) return v.destroy();
       V[i] = v; $("#vmsg").hidden = true; info();
     } catch (e) { $("#ldTitle").textContent = "Could not load the scan"; $("#ldText").textContent = e.message || String(e); }
@@ -639,7 +639,7 @@ async function scan(id) {
   view.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { state[b.dataset.t] = !state[b.dataset.t]; state.v++; press(); });
   $("#size").oninput = e => { state.size = +e.target.value; state.v++; };
   $("#bg").onclick = () => { state.bg = (state.bg + 1) % BGS.length; state.v++; $("#bg").textContent = BGS[state.bg][0]; $("#stage").style.background = `rgb(${BGS[state.bg][1].map(c => Math.round(c * 255)).join(",")})`; };
-  $("#reset").onclick = () => { Object.assign(state, { yaw: 0.6, pitch: 0.2, dist: state.home, panX: 0, panY: 0, spinA: 0, size: 1 }); $("#size").value = 1; state.v++; };
+  $("#reset").onclick = () => { Object.assign(state, state.home, { panX: 0, panY: 0, spinA: 0, size: 1 }); $("#size").value = 1; state.v++; };
   $("#shot").onclick = () => {
     const cvs = [...view.querySelectorAll(`#stage .pane:not([hidden]) canvas${state.ascii ? ".ascii-ov" : ":not(.ascii-ov)"}`)]; if (!cvs.length) return;
     const out = document.createElement("canvas"); out.width = cvs.reduce((t, c) => t + c.width, 0); out.height = Math.max(...cvs.map(c => c.height));

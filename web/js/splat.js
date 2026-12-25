@@ -35,8 +35,18 @@ function parsePly(buf) {
   const gx = get("x"), gy = get("y"), gz = get("z"); if (!gx || !gy || !gz) throw new Error("PLY has no x/y/z");
   const gs = [get("scale_0"), get("scale_1"), get("scale_2")], gq = [get("rot_0"), get("rot_1"), get("rot_2"), get("rot_3")], go = get("opacity");
   const gd = [get("f_dc_0"), get("f_dc_1"), get("f_dc_2")], gc = [get("red"), get("green"), get("blue")];
+  // view-dependent colour. Band 1: 3 numbers per channel, squeezed to 7 bits each into the two spare words of a splat.
+  // Bands 2 and 3: 12 numbers per channel, 8 bits each, in a texture of their own that only exists when the file has them.
+  const nr = props.filter(p => p.name.startsWith("f_rest_")).length / 3, gr = nr >= 3 ? [0, 1, 2].flatMap(c => [0, 1, 2].map(k => get("f_rest_" + (c * nr + k)))) : null;
+  let shR = 0;
+  if (gr) { const v = [], st = Math.max(1, Math.floor(n / 20000)); for (let i = 0; i < n; i += st) for (const g of gr) { const a = Math.abs(g(i)); if (isFinite(a)) v.push(a); } v.sort((p, q) => p - q); shR = v[Math.floor(v.length * 0.995)] || 0; }
+  const hi = nr >= 8 ? [0, 1, 2].flatMap(c => Array.from({ length: 12 }, (_, k) => 3 + k < nr ? get("f_rest_" + (c * nr + 3 + k)) : null)) : null;
+  let hiR = 0;
+  if (hi) { const v = [], st = Math.max(1, Math.floor(n / 5000)); for (let i = 0; i < n; i += st) for (const g of hi) if (g) { const a = Math.abs(g(i)); if (isFinite(a)) v.push(a); } v.sort((p, q) => p - q); hiR = v[Math.floor(v.length * 0.995)] || 0; }
+  const q7 = v => Math.round(Math.max(-1, Math.min(1, (v || 0) / shR)) * 63) + 64;
   const splat = !!(gs[0] && gq[0]);
   const TEXW = 1024 * 3, rows = Math.ceil(n / 1024), tex = new Uint32Array(TEXW * rows * 4), tf = new Float32Array(tex.buffer);
+  const hb = hiR ? new Int8Array(TEXW * rows * 16) : null;
   const pos = new Float32Array(n * 3); let keep = 0; const C0 = 0.28209479177387814;
   for (let i = 0; i < n; i++) {
     const x = gx(i), y = gy(i), z = gz(i); if (!(isFinite(x) && isFinite(y) && isFinite(z))) continue;
@@ -53,6 +63,12 @@ function parsePly(buf) {
     const base = ((keep >> 10) * TEXW + (keep & 1023) * 3) * 4;
     tf[base] = x; tf[base+1] = y; tf[base+2] = z; tf[base+3] = c00; tf[base+4] = c01; tf[base+5] = c02; tf[base+6] = c11; tf[base+7] = c12; tf[base+8] = c22;
     tex[base+9] = (cl(R) | (cl(G) << 8) | (cl(B) << 16) | (cl(A) << 24)) >>> 0;
+    if (shR) {
+      const h = gr.map(g => q7(g(i)));
+      tex[base+10] = (h[0] | (h[1] << 7) | (h[2] << 14) | (h[3] << 21) | ((h[4] & 15) << 28)) >>> 0;
+      tex[base+11] = ((h[4] >> 4) | (h[5] << 3) | (h[6] << 10) | (h[7] << 17) | (h[8] << 24)) >>> 0;
+    }
+    if (hb) for (let k = 0; k < 36; k++) if (hi[k]) hb[base * 4 + k] = Math.round(Math.max(-1, Math.min(1, (hi[k](i) || 0) / hiR)) * 127);
     pos[keep*3] = x; pos[keep*3+1] = y; pos[keep*3+2] = z; keep++;
   }
   // robust framing: median centre, 90th percentile distance
@@ -61,7 +77,7 @@ function parsePly(buf) {
   const med = a => { a.sort((p, q) => p - q); return a[a.length >> 1] || 0; };
   const c = [med(xs), med(ys), med(zs)]; const ds = []; for (let i = 0; i < keep; i += sub) ds.push(Math.hypot(pos[i*3]-c[0], pos[i*3+1]-c[1], pos[i*3+2]-c[2]));
   ds.sort((p, q) => p - q); const radius = Math.max(1e-6, (ds[Math.floor(ds.length * 0.9)] || 1) * 1.4);
-  return { n: keep, tex, rows, pos: pos.slice(0, keep * 3), center: c, radius, hasSH: !!gd[0], splat };
+  return { n: keep, tex, rows, pos: pos.slice(0, keep * 3), center: c, radius, hasSH: !!gd[0], splat, shR, hiR, hi: hb && new Uint32Array(hb.buffer) };
 }
 
 /* ---------------- sorter (worker): back-to-front counting sort on view depth ---------------- */
@@ -78,8 +94,9 @@ onmessage=e=>{const d=e.data;if(d.pos){pos=new Float32Array(d.pos);n=pos.length/
 /* ---------------- WebGL2 splat renderer ---------------- */
 const VS = `#version 300 es
 precision highp float; precision highp int; precision highp usampler2D;
-uniform usampler2D u_tex; uniform mat4 u_mv; uniform mat4 u_proj; uniform vec2 u_vp; uniform vec2 u_focal; uniform float u_size; uniform float u_points;
+uniform usampler2D u_tex; uniform usampler2D u_hi; uniform float u_hr; uniform mat4 u_mv; uniform mat4 u_proj; uniform vec2 u_vp; uniform vec2 u_focal; uniform float u_size; uniform float u_points; uniform float u_sh;
 in vec2 a_pos; in uint a_idx; out vec4 v_col; out vec2 v_p;
+vec4 s8(uint v){ return vec4(int(v<<24)>>24,int(v<<16)>>24,int(v<<8)>>24,int(v)>>24)/127.; }   // four signed bytes
 void main(){
   int col=int(a_idx&1023u)*3, row=int(a_idx>>10);
   uvec4 t0=texelFetch(u_tex,ivec2(col,row),0), t1=texelFetch(u_tex,ivec2(col+1,row),0), t2=texelFetch(u_tex,ivec2(col+2,row),0);
@@ -103,6 +120,22 @@ void main(){
   vec2 ax1=min(sqrt(l1)*k,1024.)*dir, ax2=min(sqrt(l2)*k,1024.)*vec2(-dir.y,dir.x);
   if(u_points>0.5){ax1=vec2(2.5,0.);ax2=vec2(0.,2.5);}
   uint cc=t2.y; v_col=vec4(float(cc&255u),float((cc>>8)&255u),float((cc>>16)&255u),float((cc>>24)&255u))/255.;
+  if(u_sh>0.){   // colour that changes with the direction you look from (band 1 of the trained harmonics)
+    uint a=t2.z, b=t2.w; vec3 d=normalize(cam.xyz*W);   // the direction from the eye, in the file's own axes
+    mat3 h=mat3(float(a&127u),float((a>>7)&127u),float((a>>14)&127u), float((a>>21)&127u),float((a>>28)|((b&7u)<<4)),float((b>>3)&127u), float((b>>10)&127u),float((b>>17)&127u),float((b>>24)&127u));
+    v_col.rgb+=0.4886025*u_sh/63.*(vec3(-d.y,d.z,-d.x)*(h-mat3(64.,64.,64.,64.,64.,64.,64.,64.,64.)));
+    if(u_hr>0.){   // bands 2 and 3
+      uvec4 q0=texelFetch(u_hi,ivec2(col,row),0), q1=texelFetch(u_hi,ivec2(col+1,row),0), q2=texelFetch(u_hi,ivec2(col+2,row),0);
+      float x=d.x, y=d.y, z=d.z, xx=x*x, yy=y*y, zz=z*z;
+      vec4 e0=vec4(1.0925484*x*y,-1.0925484*y*z,.31539157*(2.*zz-xx-yy),-1.0925484*x*z);
+      vec4 e1=vec4(.54627422*(xx-yy),-.59004359*y*(3.*xx-yy),2.8906114*x*y*z,-.4570458*y*(4.*zz-xx-yy));
+      vec4 e2=vec4(.37317633*z*(2.*zz-3.*xx-3.*yy),-.4570458*x*(4.*zz-xx-yy),1.4453057*z*(xx-yy),-.59004359*x*(xx-3.*yy));
+      v_col.rgb+=u_hr*vec3(dot(e0,s8(q0.x))+dot(e1,s8(q0.y))+dot(e2,s8(q0.z)),
+                           dot(e0,s8(q0.w))+dot(e1,s8(q1.x))+dot(e2,s8(q1.y)),
+                           dot(e0,s8(q1.z))+dot(e1,s8(q1.w))+dot(e2,s8(q2.x)));
+    }
+    v_col.rgb=clamp(v_col.rgb,0.,1.);
+  }
   v_p=a_pos;
   vec2 ndc=clip.xy/clip.w; vec2 off=(a_pos.x*ax1+a_pos.y*ax2)*2./u_vp;
   gl_Position=vec4(ndc+off,clip.z/clip.w,1.);
@@ -119,20 +152,23 @@ class Splats {
     const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
     const p = this.prog = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    this.u = {}; for (const n of ["u_tex", "u_mv", "u_proj", "u_vp", "u_focal", "u_size", "u_points"]) this.u[n] = gl.getUniformLocation(p, n);
+    this.u = {}; for (const n of ["u_tex", "u_mv", "u_proj", "u_vp", "u_focal", "u_size", "u_points", "u_sh", "u_hi", "u_hr"]) this.u[n] = gl.getUniformLocation(p, n);
     this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao);
     const qb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, qb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-3,-3, 3,-3, -3,3, 3,3]), gl.STATIC_DRAW);
     const la = gl.getAttribLocation(p, "a_pos"); gl.enableVertexAttribArray(la); gl.vertexAttribPointer(la, 2, gl.FLOAT, false, 0, 0);
     this.ib = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.ib);
     const li = gl.getAttribLocation(p, "a_idx"); gl.enableVertexAttribArray(li); gl.vertexAttribIPointer(li, 1, gl.UNSIGNED_INT, 0, 0); gl.vertexAttribDivisor(li, 1);
-    this.tex = gl.createTexture(); this.data = null; this.worker = null; this.sorting = false; this.lastZ = null; this.count = 0;
+    this.tex = gl.createTexture(); this.hiTex = gl.createTexture(); this.data = null; this.worker = null; this.sorting = false; this.lastZ = null; this.count = 0;
   }
   load(d) {
     const gl = this.gl; this.data = d; this.count = d.n;
-    gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, 1024 * 3, d.rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, d.tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.activeTexture(gl.TEXTURE0);
+    for (const [t, w, h, px] of [[this.hiTex, d.hi ? 1024 * 3 : 1, d.hi ? d.rows : 1, d.hi || new Uint32Array(4)], [this.tex, 1024 * 3, d.rows, d.tex]]) {
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, w, h, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, px);
+    }
     if (this.worker) this.worker.terminate();
     this.worker = new Worker(URL.createObjectURL(new Blob([SORT_SRC], { type: "text/javascript" })));
     const pc = d.pos.slice(); this.worker.postMessage({ pos: pc.buffer }, [pc.buffer]);
@@ -149,9 +185,10 @@ class Splats {
     if (!this.ready) return;
     gl.useProgram(this.prog); gl.bindVertexArray(this.vao);
     gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.DEPTH_TEST);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.hiTex); gl.uniform1i(this.u.u_hi, 1); gl.uniform1f(this.u.u_hr, this.data.hiR || 0);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.uniform1i(this.u.u_tex, 0);
     gl.uniformMatrix4fv(this.u.u_mv, false, mv); gl.uniformMatrix4fv(this.u.u_proj, false, proj);
-    gl.uniform2f(this.u.u_vp, W, H); gl.uniform2f(this.u.u_focal, focal, focal); gl.uniform1f(this.u.u_size, size); gl.uniform1f(this.u.u_points, points ? 1 : 0);
+    gl.uniform2f(this.u.u_vp, W, H); gl.uniform2f(this.u.u_focal, focal, focal); gl.uniform1f(this.u.u_size, size); gl.uniform1f(this.u.u_points, points ? 1 : 0); gl.uniform1f(this.u.u_sh, this.data.shR || 0);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
   }
 }

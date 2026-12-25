@@ -1,15 +1,21 @@
 // Interactive splat view: orbit / pan / zoom with mouse and touch. Two views can share one camera state (compare mode):
 // pass the same `state` object to both and every move redraws both.
-import { M4, parsePly, Splats } from "./splat.js?v=20261226";
-import { asciiOverlay } from "./ascii.js?v=20261226";
+import { M4, parsePly, Splats } from "./splat.js?v=20261227";
+import { asciiOverlay } from "./ascii.js?v=20261227";
 
 const FOV = 50 * Math.PI / 180;
 export const BGS = [["Black", [0, 0, 0]], ["Gray", [0.16, 0.16, 0.17]], ["White", [1, 1, 1]]];
 
 // dist is the camera's distance from the scan's centre, in units of its radius: 2.6 looks at an object from outside, under 1 stands inside a room
-export function newState(flip = false, dist = 2.6) {
-  return { yaw: 0.6, pitch: 0.2, dist, home: dist, panX: 0, panY: 0, spin: false, spinA: 0, flip, points: false, ascii: false, size: 1, bg: 0, v: 1 };
+// view: { eye, at } in the file's axes, a place the video was really filmed from. A scan is only sharp from about there, so it opens there.
+export function newState(flip = false, dist = 2.6, view = null) {
+  let home = { yaw: 0.6, pitch: 0.2, dist };
+  const d = view && view.eye && view.at ? view.eye.map((v, i) => (v - view.at[i]) * (flip && i ? -1 : 1)) : null, len = d ? Math.hypot(...d) : 0;
+  if (len > 1e-6 && isFinite(len)) home = { yaw: Math.atan2(d[0], d[2]), pitch: Math.asin(Math.max(-0.99, Math.min(0.99, d[1] / len))), dist }; else view = null;
+  return { ...home, home, view, panX: 0, panY: 0, spin: false, spinA: 0, flip, points: false, ascii: false, size: 1, bg: 0, v: 1 };
 }
+// whole: the file holds the surroundings too, so it is circled at the distance it was filmed from; a cut-out keeps its own centre and size
+const place = (D, S, whole) => { if (!whole || !S.view) return; D.center = S.view.at; D.radius = Math.hypot(...S.view.eye.map((v, i) => v - S.view.at[i])) / S.home.dist; };
 
 export async function fetchPly(url, onProgress) {
   const r = await fetch(url);
@@ -21,15 +27,15 @@ export async function fetchPly(url, onProgress) {
   return parsePly(all.buffer);
 }
 
-export async function openViewer(canvas, url, { onProgress, flip = false, state = null, wheel = true } = {}) {
+export async function openViewer(canvas, url, { onProgress, flip = false, state = null, wheel = true, whole = false } = {}) {
   const D = await fetchPly(url, onProgress);
   const R = new Splats(canvas); R.load(D);
-  const S = state || newState(flip);
+  const S = state || newState(flip); place(D, S, whole);
   const ov = document.createElement("canvas"); ov.className = "ascii-ov"; ov.setAttribute("aria-hidden", "true"); ov.hidden = true; canvas.after(ov);
   const ascii = asciiOverlay(canvas, ov);
   let seen = 0, alive = true;
   const bump = () => { S.v++; };
-  const reset = () => { Object.assign(S, { yaw: 0.6, pitch: 0.2, dist: S.home ?? 2.6, panX: 0, panY: 0, spinA: 0 }); bump(); };
+  const reset = () => { Object.assign(S, S.home, { panX: 0, panY: 0, spinA: 0 }); bump(); };
   const mv = () => {
     const eye = [S.dist * Math.cos(S.pitch) * Math.sin(S.yaw), S.dist * Math.sin(S.pitch), S.dist * Math.cos(S.pitch) * Math.cos(S.yaw)];
     let m = M4.mul(M4.scale(1 / D.radius), M4.trans(-D.center[0], -D.center[1], -D.center[2]));

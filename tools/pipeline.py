@@ -34,7 +34,7 @@ STAGE_CFG = {"extract": ["video_sig", "frames", "short_side"], "preflight": [],
              "train": ["steps", "max_splats", "train_res", "rgb_arm", "eval", "eval_gap", "brush_args", "trainer", "alpha_w", "scene"], "clean": ["no_clean"], "report": ["rgb_arm", "steps", "eval"]}
 STAGE_FILES = {"extract": [], "preflight": ["pipe_stage_preflight.py"], "poses": ["pipe_stage_poses.py", "keyframes.py"],
                "hints": ["pipe_stage_hints.py", "pipe_stage_hints_text.py"], "matte": [], "alpha": ["pipe_stage_alpha.py"],
-               "dataset": ["pipe_stage_dataset.py"], "train": ["../cloud/gsplat_train.py"], "clean": ["pipe_stage_clean.py"], "report": ["pipe_stage_report.py"]}
+               "dataset": ["pipe_stage_dataset.py"], "train": ["../cloud/gsplat_train.py", "../cloud/floaters.py"], "clean": ["pipe_stage_clean.py"], "report": ["pipe_stage_report.py"]}
 
 
 def fingerprint(stage, cfg, st):
@@ -331,10 +331,13 @@ def train_arm(job, cfg, arm, max_splats):
     outd.mkdir(parents=True)
     if cfg.get("trainer") == "gsplat":
         # gsplat (PyTorch) trainer for machines without Brush/Vulkan (Kaggle, Colab). Same dataset, same eval-image layout, same PLY fields.
+        # Whole pictures (rgb arm, rooms) have no matte to keep free space empty: --whole does that job (cloud/floaters.py). They are trained with
+        # one band of view-dependent colour: two more gave +0.4 dB, brought some haze back and doubled the file (docs/DECISIONS.md D-015).
+        whole = arm == "rgb" or is_room(cfg)
         run([GS, ROOT / "cloud" / "gsplat_train.py", job / "brush_data" / arm, outd, "--steps", str(cfg["steps"]), "--max-splats", str(max_splats),
-             "--long-side", str(cfg["train_res"]), "--seed", "42", "--alpha-w", str(cfg.get("alpha_w", 0.1)) if arm == "alpha" else "0",
+             "--short-side" if whole else "--long-side", str(cfg["train_res"]), "--seed", "42", "--alpha-w", str(cfg.get("alpha_w", 0.1)) if arm == "alpha" else "0",
              "--eval-dir", outd / f"eval_{cfg['steps']}", "--ply-path", outd / f"{cfg['slug']}_{arm}_{cfg['steps']}.ply"]
-            + (["--scene", "room"] if is_room(cfg) else []))
+            + (["--whole", "--sh-degree", "1"] if whole else []) + (["--scene", "room"] if is_room(cfg) else []))
     else:
       run([BRUSH, job / "brush_data" / arm, "--total-steps", str(cfg["steps"]), "--max-splats", str(max_splats),
            "--max-resolution", str(cfg["train_res"]), "--eval-split-every", "8", "--eval-every", str(cfg["steps"]),
@@ -352,8 +355,9 @@ def train_arm(job, cfg, arm, max_splats):
 def st_train(job, cfg):
     info = {"alpha": train_arm(job, cfg, "alpha", cfg["max_splats"])}
     if cfg["rgb_arm"]:
-        # capacity-matched comparison: the rgb arm may not use more splats than the alpha arm ended up with
-        info["rgb"] = train_arm(job, cfg, "rgb", info["alpha"]["splats"] or cfg["max_splats"])
+        # Brush: capacity-matched comparison, the rgb arm may not use more splats than the alpha arm ended up with. gsplat (the site): the rgb
+        # version is there to be looked at, and it holds the whole surroundings, so it gets the full budget.
+        info["rgb"] = train_arm(job, cfg, "rgb", cfg["max_splats"] if cfg.get("trainer") == "gsplat" else info["alpha"]["splats"] or cfg["max_splats"])
     (job / "train.json").write_text(json.dumps(info, indent=1))
 
 

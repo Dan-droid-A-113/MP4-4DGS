@@ -37,6 +37,7 @@ for fp in files:
     for arm in arms:
         im = cv2.imread(str(ev[arm] / fp.name))
         if im is None: continue
+        if im.shape[:2] != (H, W): im = cv2.resize(im, (W, H), interpolation=cv2.INTER_AREA)   # the rgb version is trained on larger pictures (tools/pipeline.py)
         d = im.astype(np.float64) - gt; se = (d ** 2).mean(axis=2)
         res[arm]["fg"].append(psnr((se * a).sum() / max(a.sum(), 1e-9))); res[arm]["black"].append(psnr((((d) * a[..., None]) ** 2).mean()))
         res[arm]["ssim_black"].append(ssim(im * a[..., None], gt * a[..., None]))

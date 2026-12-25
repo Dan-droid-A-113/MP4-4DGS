@@ -36,10 +36,46 @@ rotated band by band) all turn together. Result on the same 21 jobs: median 5.2Â
 250-frame runs of one hard clip, placed by the ring rule, and one left as it was).
 
 Not done: old scans cannot be re-levelled (their camera poses were not kept); the Kaggle path does not run the step;
-the step has not run inside Modal yet, only locally on the same inputs.
+the step first ran inside Modal later the same day (a Room test: 28.7Â° removed, ring rule).
 
 ## D-014 (2026-12-25): a Room scan is the alpha pipeline with a full matte
 A room has no subject to cut out. Rather than add a second training path, `--scene room` skips detection and matting,
 writes a matte that is 1 everywhere, and trains only the alpha arm, which with that matte is plain RGB training. The
 dataset, evaluation, cleanup and upload code are unchanged. The trainer raises its scene scale from the 3D points
-when the cameras are clustered (a person turning in the middle of a room). Not yet run on a GPU.
+when the cameras are clustered (a person turning in the middle of a room). Run end to end on Modal on a desk clip; not yet
+on a real room.
+
+## D-015 (2026-12-25): whole-picture scans get their own training
+RGB versions and Room scans were full of splats hanging in mid-air. Causes: with no matte nothing tells the trainer that free space is
+empty; the RGB version was limited to the cut-out's splat count (about 20,000 on a typical subject); it was trained at 720 px on the *long*
+side; the cleanup stage only looks at the cut-out; and the web viewer ignored view-dependent colour.
+
+Chosen (`gsplat_train.py --whole`, `cloud/floaters.py`): MCMC densification with opacity and size penalties; depth supervision from
+COLMAP's points and from MoGe-2 (already in the image, lined up with COLMAP per frame); a prune, three times during training and once at
+the end, that measures what each splat adds to each view and removes those hanging in front of the surface behind them. A cut that costs
+too much training PSNR is taken back. Trained at `train_res` on the short side with the full splat budget and one colour band.
+
+Measured on one clip (a mouse on a desk, 363 frames, every 8th held out, 15,000 steps). PSNR over the whole picture; "in mid-air" is the
+share of the picture made by splats clearly in front of the rendered surface. The fifth column is what the site shows, with the old
+viewer (flat colour) for the first two rows' files and with the new viewer for the rest.
+
+| Version | Splats | Size | PSNR | PSNR as shown on the site | In mid-air |
+|---|---|---|---|---|---|
+| Before, given 130,000 splats | 134,850 | 33.4 MB | 26.22 | 23.03 (flat colour) | 11.2% |
+| Before, 720x1280 and 400,000 splats | 404,748 | 42.1 MB | 25.87 | 24.98 (flat colour) | 10.2% |
+| New, COLMAP depth only | 211,384 | 22.0 MB | 27.94 | 27.94 | 6.7% |
+| **New, both depths (chosen)** | 216,873 | 22.6 MB | 28.01 | 28.01 | 2.8% |
+| New, two colour bands | 222,752 | 36.5 MB | 28.25 | 28.25 | 3.6% |
+| New, three colour bands | 227,173 | 56.3 MB | 28.45 | 28.45 | 3.3% |
+
+The "before" rows had more splats than the site really allowed, so the real starting point was worse. One clip and one seed: the direction
+is clear, the decimals are not. Areas no camera filmed are still a guess and still look rough from far off the filmed path.
+
+The cut-out is unchanged: training it at 720 px on the short side gained nothing (27.47 against 27.54 dB). The viewer now shows all three
+bands of view-dependent colour, which the existing cut-out files already hold (flat colour cost about 4.6 dB on held-out views).
+
+## D-016 (2026-12-25): the viewer opens a scan where the camera stood
+Every scan opened from the same fixed angle, often one nobody filmed, where any scan is blurry. The upright step now also saves a start
+view (`metrics.view`): the position of the camera that sees the most 3D points, and the point the cameras look at (or, when they look
+outwards as in a room, half way to what that camera sees). RGB and Room files are circled around that point at the distance they were
+filmed from; cut-outs keep their own centre and size and only take the direction. Scans without the field open as before.

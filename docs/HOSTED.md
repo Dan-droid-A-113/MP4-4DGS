@@ -23,7 +23,8 @@ Until `web/js/config.js` has keys, the site runs in **demo mode**: no sign-in, o
 
 Free plan limits that shape the app: 1 GB of storage in total, 50 MB per file, and the project pauses after a week
 with no activity (open the dashboard to wake it). The web app shrinks videos over 50 MB in the browser before upload,
-and the worker trims scans over 50 MB by dropping the faintest splats.
+and the worker trims scans over 50 MB: first the unused normals, then the finest view-dependent colour, and only then the splats
+that cover the least of the picture.
 
 ## 2. Google sign-in
 
@@ -95,9 +96,10 @@ The upload page asks what the video shows, and the answer sets `settings.subject
 | Several objects | `subject: "auto"`, `instances: "all"` | Same, keeping every instance the detector finds |
 | Room | `subject: "room"` | No detection and no matting. The worker drops the cut-out options and adds `--scene=room`; the pipeline writes a full matte for every frame and trains one model on the whole picture. Files: `alpha` (shown as **Room**) and `alpha_clean` (**Room clean**). No RGB version, because it would be the same model. |
 
-A Room scan has not been run on a GPU yet: the stages up to the training data were run locally on a 9-second clip
-(60 of 60 frames placed), the trainer's `--scene room` branch (which widens the scene scale from the 3D points when
-the cameras stand close together) is untested.
+RGB versions and Room scans are trained with `--whole`, which keeps free space empty (`docs/DECISIONS.md` D-015).
+
+The Room path has run end to end on Modal (all ten stages plus the upright step, 361 of 378 frames placed, 231,412
+splats, 24 MB), but on a clip of an object on a desk. A real room, filmed from inside, has not been scanned yet.
 
 ### Filming on the page
 

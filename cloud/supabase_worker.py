@@ -139,7 +139,8 @@ def kname(sid): return "s" + sid.replace("-", "")[:10]
 
 
 def shrink_ply(src, dst, limit):
-    """Keep the most opaque splats so the PLY fits the upload limit (binary little-endian 3DGS PLY)."""
+    """Make the PLY fit the upload limit (binary little-endian 3DGS PLY). Things go in the order they are missed least: the empty normals,
+    colour band 3, colour band 2, and only then splats, those that cover the least of the picture first. Dropping by opacity alone kept solid floaters and punched holes in soft surfaces."""
     data = Path(src).read_bytes(); he = data.index(b"end_header") + len("end_header"); he += 1 if data[he:he + 1] == b"\n" else 2
     head = data[:he].decode("latin1").splitlines()
     props = [l.split()[-1] for l in head if l.startswith("property")]
@@ -149,9 +150,21 @@ def shrink_ply(src, dst, limit):
     if keep >= n: shutil.copy(src, dst); return n, n
     import numpy as np
     arr = np.frombuffer(body, dtype=np.float32).reshape(n, len(props))
-    order = np.argsort(-arr[:, props.index("opacity")], kind="stable")[:keep]
-    out = arr[np.sort(order)]
-    new_head = "\n".join(f"element vertex {keep}" if l.startswith("element vertex") else l for l in head) + "\n"
+    rest = sum(p.startswith("f_rest_") for p in props) // 3
+    for per in [k for k in (15, 8, 3, 0) if k <= rest]:                 # colour numbers kept per channel; the header only gets shorter
+        name = {f"f_rest_{c * rest + k}": f"f_rest_{c * per + k}" for c in range(3) for k in range(per)}
+        cols = [i for i, p in enumerate(props) if p not in ("nx", "ny", "nz") and (p in name or not p.startswith("f_rest_"))]
+        slim = [name.get(props[i], props[i]) for i in cols]
+        keep = min(n, max(1, (limit - he - 64) // (4 * len(cols))))
+        if keep == n or per <= 3: break
+    if keep < n:
+        size = np.sort(np.exp(np.stack([arr[:, props.index(f"scale_{i}")] for i in range(3)], 1).astype(np.float64)), 1)
+        area = size[:, 1] * size[:, 2]; area = np.minimum(area, np.percentile(area, 99))      # a few giant fog splats must not outrank everything
+        order = np.argsort(-area / (1 + np.exp(-arr[:, props.index("opacity")].astype(np.float64))), kind="stable")[:keep]
+        arr = arr[np.sort(order)]
+    out = arr[:, cols]
+    new_head = "\n".join([l for l in (f"element vertex {keep}" if l.startswith("element vertex") else l for l in head) if not l.startswith(("property", "end_header"))]
+                         + [f"property float {p}" for p in slim] + ["end_header"]) + "\n"
     Path(dst).write_bytes(new_head.encode("latin1") + out.tobytes())
     return n, keep
 
@@ -232,6 +245,7 @@ def publish(s, d, exit_code, extra=None):
     try:                                                     # cloud/orient.py stood the files upright (up = -Y, which "flip" shows the right way up)
         oj = json.loads((run / "orient.json").read_text())
         if oj.get("files"): m["upright"] = {"tilt_deg": oj.get("tilt_deg"), "method": oj.get("method")}
+        if oj.get("files") and oj.get("view"): m["view"] = oj["view"]             # where the viewer opens the scan
     except Exception: pass  # noqa
     try:
         rep = json.loads((run / "report.json").read_text()); m["psnr_core"] = rep["psnr"]["alpha_core_dB"]
